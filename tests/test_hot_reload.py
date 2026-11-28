@@ -75,6 +75,10 @@ async def test_an_import_error_puts_the_previous_code_back(hass, entry, code) ->
 
     assert entry.state is ConfigEntryState.LOADED
     assert hass.states.get(SENSOR).state == FIRST
+    import custom_components  # noqa: PLC0415
+
+    restored = sys.modules["custom_components.hot_reload_example"]
+    assert custom_components.hot_reload_example is restored
 
     code("const.py", CONST.format("Fixed"))  # the action still works once the code is fixed
     await reload(hass)
@@ -142,3 +146,26 @@ async def test_one_listener_and_it_goes_with_the_last_entry(hass, entry) -> None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert listeners() == before - 1
+
+
+async def test_a_late_setup_error_leaves_no_new_entities(hass, entry, code) -> None:
+    # Fails after the new code's sensor platform is already set up.
+    code("const.py", CONST.format("The broken version"))
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
+    )
+    with pytest.raises(HomeAssistantError, match="previous code"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR).state == FIRST
+    assert len(hass.states.async_entity_ids("sensor")) == 1
+
+
+async def test_overlapping_reloads_are_refused(hass, entry) -> None:
+    hass.data["hot_reload_example_hot_reload_running"] = True  # as while another call imports
+    with pytest.raises(HomeAssistantError, match="already reloading"):
+        await reload(hass)
+    assert entry.state is ConfigEntryState.LOADED

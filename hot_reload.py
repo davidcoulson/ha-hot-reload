@@ -26,6 +26,7 @@ unloaded. An error while importing or setting up puts the previous code back.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import importlib.util
@@ -49,6 +50,7 @@ _MANIFEST = json.loads((_ROOT / "manifest.json").read_text())
 DOMAIN: str = _MANIFEST["domain"]
 _CODE_VERSION: str = _MANIFEST["version"]
 _DATA = f"{DOMAIN}_hot_reload"  # our own hass.data key, so the integration's stays untouched
+_RELOADING = f"{DOMAIN}_hot_reload_running"
 
 
 def _code_signature() -> str | None:
@@ -106,12 +108,18 @@ def _restore_code(hass: HomeAssistant, dropped: list[tuple[dict, str, object]]) 
     _forget_code(hass)
     for cache, name, module in dropped:
         cache[name] = module
+    # The import set custom_components.<domain> to the new package; `from custom_components
+    # import <domain>` reads that attribute, not sys.modules.
+    parent, _, child = _PACKAGE.rpartition(".")
+    if parent in sys.modules and _PACKAGE in sys.modules:
+        setattr(sys.modules[parent], child, sys.modules[_PACKAGE])
 
 
 async def _async_setup_component(hass: HomeAssistant) -> None:
     component = sys.modules[_PACKAGE]
-    if hasattr(component, "async_setup"):  # registers the integration's services again
-        await component.async_setup(hass, {})
+    # Registers the integration's services again; False is how async_setup says it failed.
+    if hasattr(component, "async_setup") and await component.async_setup(hass, {}) is False:
+        raise HomeAssistantError(f"{DOMAIN}'s async_setup returned False")
 
 
 def _import_code() -> None:
@@ -134,6 +142,17 @@ def async_register(hass: HomeAssistant) -> None:
     """
 
     async def _reload_code(call: ServiceCall) -> None:
+        # A plain hass.data key, so it outlives the module swap: two overlapping reloads would
+        # snapshot each other's half-imported code.
+        if hass.data.get(_RELOADING):
+            raise HomeAssistantError(f"{DOMAIN} is already reloading its code")
+        hass.data[_RELOADING] = True
+        try:
+            await _async_reload_code()
+        finally:
+            hass.data.pop(_RELOADING, None)
+
+    async def _async_reload_code() -> None:
         # Checked before anything is unloaded, so a typo costs nothing.
         if problem := await hass.async_add_executor_job(_syntax_error):
             raise HomeAssistantError(
@@ -171,13 +190,27 @@ def async_register(hass: HomeAssistant) -> None:
 
     async def _async_roll_back(entries: list[ConfigEntry], previous: list) -> None:
         """Put the code that ran before back and set the entries up on it."""
+        platforms = getattr(sys.modules.get(_PACKAGE), "PLATFORMS", ())
         for entry in entries:
-            await hass.config_entries.async_unload(entry.entry_id)
+            if entry.state is ConfigEntryState.SETUP_ERROR:
+                # Home Assistant never unloads a failed setup, but the new code may have set
+                # some platforms up before it failed: their entities would outlive the rollback.
+                for platform in platforms:
+                    with contextlib.suppress(ValueError):  # that platform never got set up
+                        await hass.config_entries.async_forward_entry_unload(entry, platform)
+            if not await hass.config_entries.async_unload(entry.entry_id):
+                # The new code is still partly running; swapping modules under it is unsafe.
+                raise HomeAssistantError(
+                    f"{DOMAIN}'s new code failed and did not unload; restart Home Assistant"
+                )
         _stop_listening(hass)
         _restore_code(hass, previous)
         await _async_setup_component(hass)
-        failed = [e.title for e in entries if not await hass.config_entries.async_setup(e.entry_id)]
-        if failed:
+        for entry in entries:
+            await hass.config_entries.async_setup(entry.entry_id)
+        # Retrying (the device is offline) finishes by itself; anything else needs a restart.
+        ok = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
+        if failed := [e.title for e in entries if e.state not in ok]:
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code failed, and the previous code did not set up {failed} "
                 "again either; restart Home Assistant"
