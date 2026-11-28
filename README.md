@@ -2,6 +2,25 @@
 
 Run the new Python of a custom integration **without restarting Home Assistant**.
 
+## About 44× faster than a restart
+
+Real numbers from one Home Assistant install over two weeks, loading new versions of
+[Sextant](https://github.com/davidcoulson/sextant), an indoor-positioning integration:
+
+| | Restart Home Assistant | Hot reload |
+| --- | --- | --- |
+| Typical (median) | **97 s** | **2.2 s** |
+| Fastest | 82 s | 1.6 s |
+| Slowest | 398 s | 5.6 s |
+| What goes down | Every integration, automation and dashboard | Only Sextant's own entities |
+| Samples | 158 restarts | 33 `reload_code` calls |
+
+A restart is timed from Home Assistant's `homeassistant_stop` event to `homeassistant_started`.
+A hot reload is timed from the `reload_code` call until one of Sextant's sensors had a state
+again. Both come from the recorder database.
+
+## The problem
+
 You update an integration (or edit its code while you develop it). Home Assistant says
 **"Restart required"**. A restart takes every integration down for a minute or more, just to
 load one folder of new code.
@@ -9,24 +28,8 @@ load one folder of new code.
 `hot_reload.py` is one file you copy into your integration. It adds an action,
 `<your_domain>.reload_code`, that loads your integration's code again from disk while the rest
 of Home Assistant keeps running. When the new code is running it also clears the
-"Restart required" repair.
-
-## How much faster?
-
-Real numbers from one Home Assistant install over two weeks, loading new versions of
-[Sextant](https://github.com/davidcoulson/sextant), an indoor-positioning integration:
-
-| | Restart Home Assistant | Hot reload |
-| --- | --- | --- |
-| Samples | 158 restarts | 33 `reload_code` calls |
-| Typical (median) | **97 s** | **2.2 s** |
-| Fastest | 82 s | 1.6 s |
-| Slowest | 398 s | 5.6 s |
-| What goes down | Every integration, automation and dashboard | Only Sextant's own entities |
-
-A restart is timed from Home Assistant's `homeassistant_stop` event to `homeassistant_started`.
-A hot reload is timed from the `reload_code` call until one of Sextant's sensors had a state
-again. Both come from the recorder database.
+"Restart required" repair. If the new code is broken, your integration keeps running the old
+code.
 
 ## Why the normal Reload is not enough
 
@@ -51,7 +54,8 @@ flowchart LR
 
     subgraph hot["Hot reload (reload_code)"]
         direction TB
-        h1["Unload this integration's entries"] --> h2["Make Python forget this integration's modules"]
+        h0["Check every .py file compiles"] --> h1["Unload this integration's entries"]
+        h1 --> h2["Make Python forget this integration's modules"]
         h2 --> h3["Import them again from disk"]
         h3 --> h4["Set the entries up again"]
         h4 --> h5["Clear the 'Restart required' repair"]
@@ -59,9 +63,9 @@ flowchart LR
     end
 ```
 
-The trick is in step two. Home Assistant keeps two copies of each integration module: Python's
-`sys.modules` and its own cache in `hass.data["components"]`. Drop both, and the next import
-reads the files again.
+The trick is in the "forget" step. Home Assistant keeps two copies of each integration module:
+Python's `sys.modules` and its own cache in `hass.data["components"]`. Drop both, and the next
+import reads the files again.
 
 ## Add it to your integration
 
@@ -109,8 +113,32 @@ After an update downloads, or after you edit the code:
   action: your_domain.reload_code
   ```
 
-Only admins can run it. If the new code does not load (a syntax error, say), the action says so
-and your integration stays unloaded. Fix the code and run the action again; no restart needed.
+Only admins can run it.
+
+## When the new code is broken
+
+A bad update or a typo doesn't take your integration down:
+
+```mermaid
+flowchart TD
+    a["reload_code"] --> b{"Does every .py file compile?"}
+    b -- "no" --> c["❌ Error names the file and line<br/>✅ Nothing was unloaded: the old code keeps running"]
+    b -- "yes" --> d["Unload, forget the old modules (but keep them), import the new code"]
+    d --> e{"Did it import and set up?"}
+    e -- "yes" --> f["✅ New code runs"]
+    e -- "no" --> g["Unload the new code and put the old modules back"]
+    g --> h["❌ Error says what failed<br/>✅ The old code is running again"]
+```
+
+Either way the action reports the error, so a script or automation that calls it knows. Fix the
+code and run it again. To go back to an older release instead, reinstall it and run the action.
+
+The rollback works in memory: the old modules are put back, but the files on disk are still the
+new ones. If the old code imports a module later that it had not imported before, it gets the
+new file. Restart Home Assistant if the rollback itself fails; the error says so.
+
+An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
+the entry will finish setting up by itself when the device comes back.
 
 ## The "Restart required" repair
 
@@ -156,14 +184,11 @@ Hot reload covers most changes. Restart Home Assistant instead when:
 | Tasks or threads your code started and didn't stop on unload | They keep running the old code. Clean them up in `async_unload_entry`. |
 | Code outside your integration's folder | Only `custom_components/<your_domain>/` is reloaded. |
 
-A config entry that can't connect (its device is offline) goes into *retrying*, and the action
-reports it as not set up. It will finish setting up by itself when the device comes back.
-
 ## Tests
 
 The tests run a real Home Assistant (via
 [pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component)),
-change the example's code on disk, and check that the new code runs:
+change the example's code on disk, and check which code runs, broken versions included:
 
 ```bash
 uvx --python 3.13 --with-requirements requirements_test.txt pytest

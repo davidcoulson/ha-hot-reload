@@ -19,6 +19,9 @@ and call it from ``async_setup_entry`` and ``async_unload_entry`` (see README.md
 That adds the admin action ``<domain>.reload_code``. It unloads every config entry, makes
 Python forget the integration's modules, imports them again from disk and sets the entries
 up again. It also clears the Marketplace's "Restart required" repair once the new code runs.
+
+Broken new code doesn't take the integration down. A syntax error is found before anything is
+unloaded. An error while importing or setting up puts the previous code back.
 """
 
 from __future__ import annotations
@@ -68,21 +71,47 @@ def _code_signature() -> str | None:
 _RUNNING_CODE: str | None = _code_signature()
 
 
-def _forget_code(hass: HomeAssistant) -> None:
+def _syntax_error() -> str | None:
+    """The first .py file that does not compile, as "file line N: message" (blocking)."""
+    for path in sorted(p for p in _ROOT.rglob("*.py") if "__pycache__" not in p.parts):
+        try:
+            compile(path.read_bytes(), str(path), "exec")
+        except (SyntaxError, ValueError) as err:
+            line = getattr(err, "lineno", None)
+            return f"{path.relative_to(_ROOT)} line {line}: {getattr(err, 'msg', err)}"
+    return None
+
+
+def _forget_code(hass: HomeAssistant) -> list[tuple[dict, str, object]]:
     """Drop the package's modules so the next import reads them from disk again.
 
     Home Assistant keeps its own copy of each integration module (loader.py,
     hass.data["components"], keyed "<domain>" and "<domain>.<platform>") next to
-    Python's sys.modules; both have to go.
+    Python's sys.modules; both have to go. Returns what was dropped, for _restore_code.
     """
+    dropped = []
     for cache, root in (
         (sys.modules, _PACKAGE),
         (hass.data.get("components", {}), DOMAIN),
         (hass.data.get("missing_platforms", {}), DOMAIN),
     ):
         for name in [n for n in cache if n == root or n.startswith(root + ".")]:
-            del cache[name]
+            dropped.append((cache, name, cache.pop(name)))
     importlib.invalidate_caches()  # or a file added since the last import may not be found
+    return dropped
+
+
+def _restore_code(hass: HomeAssistant, dropped: list[tuple[dict, str, object]]) -> None:
+    """Swap the new modules out and the ones _forget_code dropped back in."""
+    _forget_code(hass)
+    for cache, name, module in dropped:
+        cache[name] = module
+
+
+async def _async_setup_component(hass: HomeAssistant) -> None:
+    component = sys.modules[_PACKAGE]
+    if hasattr(component, "async_setup"):  # registers the integration's services again
+        await component.async_setup(hass, {})
 
 
 def _import_code() -> None:
@@ -105,6 +134,11 @@ def async_register(hass: HomeAssistant) -> None:
     """
 
     async def _reload_code(call: ServiceCall) -> None:
+        # Checked before anything is unloaded, so a typo costs nothing.
+        if problem := await hass.async_add_executor_job(_syntax_error):
+            raise HomeAssistantError(
+                f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
+            )
         # Disabled and ignored entries are never set up, so they are not ours to reload.
         entries = hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
@@ -113,22 +147,41 @@ def async_register(hass: HomeAssistant) -> None:
             if not await hass.config_entries.async_unload(entry.entry_id):
                 raise HomeAssistantError(f"{DOMAIN} did not unload; restart Home Assistant")
         _stop_listening(hass)  # in case async_unload_entry does not call unload_entry_done
-        _forget_code(hass)
+        previous = _forget_code(hass)
         try:
             await hass.async_add_import_executor_job(_import_code)
-            component = sys.modules[_PACKAGE]
-            if hasattr(component, "async_setup"):  # registers the integration's services again
-                await component.async_setup(hass, {})
+            await _async_setup_component(hass)
         except Exception as err:
-            # This handler stays registered, so the action works again once the code is fixed.
+            await _async_roll_back(entries, previous)
             raise HomeAssistantError(
-                f"{DOMAIN} is unloaded: the new code did not load ({err}). "
-                f"Fix it and call {DOMAIN}.{SERVICE} again"
+                f"{DOMAIN}'s new code did not load ({err}), so the previous code is running "
+                f"again. Fix it and call {DOMAIN}.{SERVICE} again"
             ) from err
-        # An entry that is retrying (its device is offline) counts as not set up.
+        for entry in entries:
+            await hass.config_entries.async_setup(entry.entry_id)
+        # A setup error is the new code's fault; a retry (the device is offline) is not.
+        if broken := [e.title for e in entries if e.state is ConfigEntryState.SETUP_ERROR]:
+            await _async_roll_back(entries, previous)
+            raise HomeAssistantError(
+                f"{DOMAIN}'s new code did not set up {broken}, so the previous code is running "
+                "again; see the log"
+            )
+        if waiting := [e.title for e in entries if e.state is not ConfigEntryState.LOADED]:
+            raise HomeAssistantError(f"{DOMAIN} is not set up yet for {waiting}; see the log")
+
+    async def _async_roll_back(entries: list[ConfigEntry], previous: list) -> None:
+        """Put the code that ran before back and set the entries up on it."""
+        for entry in entries:
+            await hass.config_entries.async_unload(entry.entry_id)
+        _stop_listening(hass)
+        _restore_code(hass, previous)
+        await _async_setup_component(hass)
         failed = [e.title for e in entries if not await hass.config_entries.async_setup(e.entry_id)]
         if failed:
-            raise HomeAssistantError(f"{DOMAIN} did not set up again for {failed}; see the log")
+            raise HomeAssistantError(
+                f"{DOMAIN}'s new code failed, and the previous code did not set up {failed} "
+                "again either; restart Home Assistant"
+            )
 
     async_register_admin_service(hass, DOMAIN, SERVICE, _reload_code)
 

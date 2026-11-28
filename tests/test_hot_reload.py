@@ -54,15 +54,44 @@ async def test_reload_code_runs_the_new_code(hass, entry, code) -> None:
     assert sys.modules["custom_components.hot_reload_example"] is not old
 
 
-async def test_broken_code_leaves_the_action_so_it_can_be_retried(hass, entry, code) -> None:
-    code("const.py", "this is not python\n")
-    with pytest.raises(HomeAssistantError, match="did not load"):
-        await reload(hass)
-    assert entry.state is ConfigEntryState.NOT_LOADED
+FIRST = "Hello from the first version"
 
-    code("const.py", CONST.format("Fixed"))
+
+async def test_a_syntax_error_unloads_nothing(hass, entry, code) -> None:
+    old = sys.modules["custom_components.hot_reload_example"]
+    code("const.py", "MESSAGE = (\n")
+    with pytest.raises(HomeAssistantError, match=r"const\.py line 1.*unchanged"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert sys.modules["custom_components.hot_reload_example"] is old
+    assert hass.states.get(SENSOR).state == FIRST
+
+
+async def test_an_import_error_puts_the_previous_code_back(hass, entry, code) -> None:
+    code("const.py", 'DOMAIN = "hot_reload_example"\nMESSAGE = no_such_name\n')
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR).state == FIRST
+
+    code("const.py", CONST.format("Fixed"))  # the action still works once the code is fixed
     await reload(hass)
     assert hass.states.get(SENSOR).state == "Fixed"
+
+
+async def test_a_setup_error_puts_the_previous_code_back(hass, entry, code) -> None:
+    code("const.py", CONST.format("The broken version"))
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code("__init__.py", init.replace("    hot_reload.async_register(hass)\n", "    1 / 0\n"))
+    with pytest.raises(HomeAssistantError, match="did not set up.*previous code"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR).state == FIRST
+    listeners = hass.bus.async_listeners().get(ir.EVENT_REPAIRS_ISSUE_REGISTRY_UPDATED, 0)
+    assert listeners == 1
 
 
 async def test_reload_clears_the_new_versions_restart_repair(hass, entry, code) -> None:
