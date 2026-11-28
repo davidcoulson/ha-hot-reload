@@ -146,6 +146,9 @@ new file. Restart Home Assistant if the rollback itself fails; the error says so
 An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
 the entry will finish setting up by itself when the device comes back.
 
+[Breaking it on purpose in production](docs/production-failure-test.md) shows a syntax error, an
+import error and a late setup failure, each staged in a live integration, and what happened.
+
 ## The "Restart required" repair
 
 When the Marketplace downloads an update, it raises a **Restart required** repair for that
