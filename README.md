@@ -191,6 +191,7 @@ Hot reload covers most changes. Restart Home Assistant instead when:
 | YAML configuration in `configuration.yaml` | `async_setup` runs again with an empty config. Integrations set up from the UI are not affected. |
 | `translations/` and `services.yaml` text | Home Assistant caches them on first use. |
 | Tasks or threads your code started and didn't stop on unload | They keep running the old code. Clean them up in `async_unload_entry`. |
+| Objects that outlive the unload | An object the old code created keeps its old class, so `isinstance` checks against the new class fail. That covers anything kept in `hass.data` across the unload, or held by another integration. Keep per-entry state in `entry.runtime_data`, which goes with the entry. |
 | Code outside your integration's folder | Only `custom_components/<your_domain>/` is reloaded. |
 
 ## Tests
