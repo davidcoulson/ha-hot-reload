@@ -1,0 +1,2 @@
+pytest-homeassistant-custom-component==0.13.251  # Home Assistant 2025.6, the oldest we test; unpinned, pip backtracks to a pycares it must build
+pycares<4.9  # newer pycares leaves a thread that fails HA test cleanup

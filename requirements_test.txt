@@ -1,2 +1,1 @@
-pytest-homeassistant-custom-component==0.13.251  # unpinned, pip backtracks to a pycares it must build
-pycares<4.9  # newer pycares leaves a thread that fails HA test cleanup
+pytest-homeassistant-custom-component==0.13.375  # Home Assistant 2026.10.4, the newest the harness has

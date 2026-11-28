@@ -9,9 +9,9 @@ Real numbers from one Home Assistant install over two weeks, loading new version
 
 | | Restart Home Assistant | Hot reload |
 | --- | --- | --- |
-| Typical (median) | **97 s** | **2.2 s** |
-| Fastest | 82 s | 1.6 s |
-| Slowest | 398 s | 5.6 s |
+| Typical (median) | **97 s** | **2.2 s** · ***44× faster*** |
+| Fastest | 82 s | 1.6 s · ***51× faster*** |
+| Slowest | 398 s | 5.6 s · ***71× faster*** |
 | What goes down | Every integration, automation and dashboard | Only Sextant's own entities |
 | Samples | 158 restarts | 33 `reload_code` calls |
 
@@ -31,8 +31,9 @@ of Home Assistant keeps running. When the new code is running it also clears the
 "Restart required" repair. If the new code is broken, your integration keeps running the old
 code.
 
-**Tested on Home Assistant 2025.6 and later.** The automated tests run on 2025.6, and the
-timings above come from 2026.11. The Marketplace repair handling only matters from 2026.11, when
+**Tested on Home Assistant 2025.6 and later.** CI runs the tests on both 2025.6 (the oldest
+supported) and 2026.10 (the newest the test harness has), and the timings above come from
+2026.11. The Marketplace repair handling only matters from 2026.11, when
 the Marketplace replaced HACS. On older versions there is no such repair, and the reload and
 rollback work the same.
 
@@ -196,8 +197,11 @@ The tests run a real Home Assistant (via
 change the example's code on disk, and check which code runs, broken versions included:
 
 ```bash
-uvx --python 3.13 --with-requirements requirements_test.txt pytest
+uvx --python 3.14 --with-requirements requirements_test.txt pytest
 ```
+
+Use `--python 3.13 --with-requirements requirements_test_oldest.txt` for the oldest supported
+Home Assistant.
 
 ## License
 

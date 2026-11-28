@@ -6,11 +6,28 @@ on:
   pull_request:
 
 jobs:
-  tests:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uvx ruff check .
       - run: uvx ruff format --check .
-      - run: uvx --python 3.13 --with-requirements requirements_test.txt pytest
+
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Home Assistant 2025.6 (oldest supported)
+            python: "3.13"
+            requirements: requirements_test_oldest.txt
+          - name: Home Assistant 2026.10 (newest)
+            python: "3.14"
+            requirements: requirements_test.txt
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx --python ${{ matrix.python }} --with-requirements ${{ matrix.requirements }} pytest
