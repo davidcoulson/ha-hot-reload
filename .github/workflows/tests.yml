@@ -23,9 +23,12 @@ jobs:
           - name: Home Assistant 2025.6 (oldest supported)
             python: "3.13"
             requirements: requirements_test_oldest.txt
-          - name: Home Assistant 2026.10 (newest)
+          - name: Home Assistant 2026.11 (newest)
             python: "3.14"
             requirements: requirements_test.txt
+          - name: Home Assistant 2026.12 (beta)
+            python: "3.14"
+            requirements: requirements_test_beta.txt
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4

@@ -31,8 +31,8 @@ of Home Assistant keeps running. When the new code is running it also clears the
 "Restart required" repair. If the new code is broken, your integration keeps running the old
 code.
 
-**Tested on Home Assistant 2025.6 and later.** CI runs the tests on both 2025.6 (the oldest
-supported) and 2026.10 (the newest the test harness has), and the timings above come from
+**Tested on Home Assistant 2025.6 and later.** CI runs the tests on 2025.6 (the oldest
+supported), 2026.11 (the newest release) and the 2026.12 beta, and the timings above come from
 2026.11. The Marketplace repair handling only matters from 2026.11, when
 the Marketplace replaced HACS. On older versions there is no such repair, and the reload and
 rollback work the same.
@@ -196,15 +196,17 @@ Hot reload covers most changes. Restart Home Assistant instead when:
 
 ## Tests
 
-The tests run a real Home Assistant (via
-[pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component)),
-change the example's code on disk, and check which code runs, broken versions included:
+The tests run a real Home Assistant (via Home Assistant's `pytest-homeassistant`, or
+[pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component)
+for versions before 2026.11), change the example's code on disk, and check which code runs,
+broken versions included:
 
 ```bash
 uvx --python 3.14 --with-requirements requirements_test.txt pytest
 ```
 
-Use `--python 3.13 --with-requirements requirements_test_oldest.txt` for the oldest supported
+Use `requirements_test_beta.txt` for the current beta, or
+`--python 3.13 --with-requirements requirements_test_oldest.txt` for the oldest supported
 Home Assistant.
 
 ## License

@@ -6,7 +6,11 @@ sys.dont_write_bytecode = True
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+
+try:  # Home Assistant's own harness, from 2026.11
+    from pytest_homeassistant.common import MockConfigEntry
+except ImportError:  # the community one, for older versions
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.hot_reload_example.const import DOMAIN  # noqa: E402
 

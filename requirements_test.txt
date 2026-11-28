@@ -1,1 +1,1 @@
-pytest-homeassistant-custom-component==0.13.375  # Home Assistant 2026.10.4, the newest the harness has
+pytest-homeassistant==2026.11.3  # Home Assistant 2026.11.3, the newest release
