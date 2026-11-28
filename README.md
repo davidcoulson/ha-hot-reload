@@ -11,6 +11,23 @@ load one folder of new code.
 of Home Assistant keeps running. When the new code is running it also clears the
 "Restart required" repair.
 
+## How much faster?
+
+Real numbers from one Home Assistant install over two weeks, loading new versions of
+[Sextant](https://github.com/davidcoulson/sextant), an indoor-positioning integration:
+
+| | Restart Home Assistant | Hot reload |
+| --- | --- | --- |
+| Samples | 158 restarts | 33 `reload_code` calls |
+| Typical (median) | **97 s** | **2.2 s** |
+| Fastest | 82 s | 1.6 s |
+| Slowest | 398 s | 5.6 s |
+| What goes down | Every integration, automation and dashboard | Only Sextant's own entities |
+
+A restart is timed from Home Assistant's `homeassistant_stop` event to `homeassistant_started`.
+A hot reload is timed from the `reload_code` call until one of Sextant's sensors had a state
+again. Both come from the recorder database.
+
 ## Why the normal Reload is not enough
 
 The **Reload** button on an integration's page reloads its *config entries*. It does not
