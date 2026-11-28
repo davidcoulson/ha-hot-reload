@@ -31,6 +31,11 @@ of Home Assistant keeps running. When the new code is running it also clears the
 "Restart required" repair. If the new code is broken, your integration keeps running the old
 code.
 
+**Tested on Home Assistant 2025.6 and later.** The automated tests run on 2025.6, and the
+timings above come from 2026.11. The Marketplace repair handling only matters from 2026.11, when
+the Marketplace replaced HACS. On older versions there is no such repair, and the reload and
+rollback work the same.
+
 ## Why the normal Reload is not enough
 
 The **Reload** button on an integration's page reloads its *config entries*. It does not
