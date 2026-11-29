@@ -43,6 +43,9 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.loader import BASE_PRELOAD_PLATFORMS
 
 SERVICE = "reload_code"
+# Fired after every reload_code, by every integration that carries this file, so one automation
+# can notify about all of them: {"domain", "ok", "version" (the code now running), "error"}.
+EVENT = "hot_reload"
 
 _ROOT = Path(__file__).parent
 _PACKAGE = __name__.rpartition(".")[0]  # "custom_components.<domain>"
@@ -142,6 +145,20 @@ def async_register(hass: HomeAssistant) -> None:
     """
 
     async def _reload_code(call: ServiceCall) -> None:
+        try:
+            await _async_reload_once()
+        except Exception as err:
+            _fire(call, ok=False, error=str(err))
+            raise
+        _fire(call, ok=True)
+
+    def _fire(call: ServiceCall, *, ok: bool, error: str | None = None) -> None:
+        # This module as it is now: the new code after a reload, the old one after a rollback.
+        running = getattr(sys.modules.get(__name__), "_CODE_VERSION", _CODE_VERSION)
+        data = {"domain": DOMAIN, "ok": ok, "version": running, "error": error}
+        hass.bus.async_fire(EVENT, data, context=call.context)
+
+    async def _async_reload_once() -> None:
         # A plain hass.data key, so it outlives the module swap: two overlapping reloads would
         # snapshot each other's half-imported code.
         if hass.data.get(_RELOADING):

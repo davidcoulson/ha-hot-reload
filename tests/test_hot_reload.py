@@ -169,3 +169,52 @@ async def test_overlapping_reloads_are_refused(hass, entry) -> None:
     with pytest.raises(HomeAssistantError, match="already reloading"):
         await reload(hass)
     assert entry.state is ConfigEntryState.LOADED
+
+
+def capture(hass) -> list[dict]:
+    events: list[dict] = []
+    hass.bus.async_listen("hot_reload", lambda event: events.append(event.data))
+    return events
+
+
+async def test_a_reload_fires_an_event_with_the_new_version(hass, entry, code) -> None:
+    events = capture(hass)
+    code(
+        "manifest.json",
+        (hot_reload()._ROOT / "manifest.json")
+        .read_text()
+        .replace('"version": "1.0.0"', '"version": "2.0.0"'),
+    )
+    await reload(hass)
+
+    assert events == [{"domain": DOMAIN, "ok": True, "version": "2.0.0", "error": None}]
+
+
+async def test_a_rollback_fires_an_event_with_the_old_version(hass, entry, code) -> None:
+    events = capture(hass)
+    code("const.py", 'DOMAIN = "hot_reload_example"\nMESSAGE = no_such_name\n')
+    code(
+        "manifest.json",
+        (hot_reload()._ROOT / "manifest.json")
+        .read_text()
+        .replace('"version": "1.0.0"', '"version": "2.0.0"'),
+    )
+    with pytest.raises(HomeAssistantError):
+        await reload(hass)
+    await hass.async_block_till_done()
+
+    [event] = events
+    assert event["ok"] is False and event["version"] == "1.0.0"
+    assert "previous code is running again" in event["error"]
+
+
+async def test_a_syntax_error_fires_an_event(hass, entry, code) -> None:
+    events = capture(hass)
+    code("const.py", "MESSAGE = (\n")
+    with pytest.raises(HomeAssistantError):
+        await reload(hass)
+    await hass.async_block_till_done()
+
+    [event] = events
+    assert event["ok"] is False and event["version"] == "1.0.0"
+    assert "const.py line 1" in event["error"]

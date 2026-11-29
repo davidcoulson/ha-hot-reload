@@ -149,6 +149,37 @@ the entry will finish setting up by itself when the device comes back.
 [Breaking it on purpose in production](docs/production-failure-test.md) shows a syntax error, an
 import error and a late setup failure, each staged in a live integration, and what happened.
 
+## Get notified
+
+Every `reload_code` call fires a `hot_reload` event when it finishes, whether it worked or
+not. Every integration that carries `hot_reload.py` fires the same event type, so one
+automation covers all of them:
+
+| Field | |
+| --- | --- |
+| `domain` | The integration, such as `sextant` |
+| `ok` | `true` when the new code is running |
+| `version` | The manifest version now running: the new one, or the old one after a rollback |
+| `error` | Why it failed, the same text the action reports; `null` when `ok` |
+
+```yaml
+alias: Hot reload notifications
+triggers:
+  - trigger: event
+    event_type: hot_reload
+actions:
+  - action: notify.notify
+    data:
+      title: >-
+        {{ trigger.event.data.domain }}
+        {{ 'reloaded' if trigger.event.data.ok else 'failed to reload' }}
+      message: >-
+        {{ trigger.event.data.version if trigger.event.data.ok else trigger.event.data.error }}
+```
+
+For one integration only, add a condition on `trigger.event.data.domain`. The event carries
+the action's context, so the logbook shows who ran it.
+
 ## The "Restart required" repair
 
 When the Marketplace downloads an update, it raises a **Restart required** repair for that
