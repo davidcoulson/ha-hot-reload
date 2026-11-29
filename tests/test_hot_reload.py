@@ -187,7 +187,15 @@ async def test_a_reload_fires_an_event_with_the_new_version(hass, entry, code) -
     )
     await reload(hass)
 
-    assert events == [{"domain": DOMAIN, "ok": True, "version": "2.0.0", "error": None}]
+    assert events == [
+        {
+            "domain": DOMAIN,
+            "ok": True,
+            "version": "2.0.0",
+            "previous_version": "1.0.0",
+            "error": None,
+        }
+    ]
 
 
 async def test_a_rollback_fires_an_event_with_the_old_version(hass, entry, code) -> None:
@@ -204,7 +212,11 @@ async def test_a_rollback_fires_an_event_with_the_old_version(hass, entry, code)
     await hass.async_block_till_done()
 
     [event] = events
-    assert event["ok"] is False and event["version"] == "1.0.0"
+    assert (
+        event["ok"] is False
+        and event["version"] == "1.0.0"
+        and event["previous_version"] == "1.0.0"
+    )
     assert "previous code is running again" in event["error"]
 
 
@@ -216,5 +228,9 @@ async def test_a_syntax_error_fires_an_event(hass, entry, code) -> None:
     await hass.async_block_till_done()
 
     [event] = events
-    assert event["ok"] is False and event["version"] == "1.0.0"
+    assert (
+        event["ok"] is False
+        and event["version"] == "1.0.0"
+        and event["previous_version"] == "1.0.0"
+    )
     assert "const.py line 1" in event["error"]

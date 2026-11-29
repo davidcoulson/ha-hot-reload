@@ -44,7 +44,8 @@ from homeassistant.loader import BASE_PRELOAD_PLATFORMS
 
 SERVICE = "reload_code"
 # Fired after every reload_code, by every integration that carries this file, so one automation
-# can notify about all of them: {"domain", "ok", "version" (the code now running), "error"}.
+# can notify about all of them: {"domain", "ok", "version" (the code now running),
+# "previous_version" (the code that ran before), "error"}.
 EVENT = "hot_reload"
 
 _ROOT = Path(__file__).parent
@@ -155,7 +156,14 @@ def async_register(hass: HomeAssistant) -> None:
     def _fire(call: ServiceCall, *, ok: bool, error: str | None = None) -> None:
         # This module as it is now: the new code after a reload, the old one after a rollback.
         running = getattr(sys.modules.get(__name__), "_CODE_VERSION", _CODE_VERSION)
-        data = {"domain": DOMAIN, "ok": ok, "version": running, "error": error}
+        # This handler's own module is the code that was running when the action was called.
+        data = {
+            "domain": DOMAIN,
+            "ok": ok,
+            "version": running,
+            "previous_version": _CODE_VERSION,
+            "error": error,
+        }
         hass.bus.async_fire(EVENT, data, context=call.context)
 
     async def _async_reload_once() -> None:

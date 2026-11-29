@@ -160,6 +160,7 @@ automation covers all of them:
 | `domain` | The integration, such as `sextant` |
 | `ok` | `true` when the new code is running |
 | `version` | The manifest version now running: the new one, or the old one after a rollback |
+| `previous_version` | The manifest version that was running when the action was called. The same as `version` when a reload loaded the same version again |
 | `error` | Why it failed, the same text the action reports; `null` when `ok` |
 
 ```yaml
@@ -174,7 +175,10 @@ actions:
         {{ trigger.event.data.domain }}
         {{ 'reloaded' if trigger.event.data.ok else 'failed to reload' }}
       message: >-
-        {{ trigger.event.data.version if trigger.event.data.ok else trigger.event.data.error }}
+        {% set e = trigger.event.data %}
+        {% if not e.ok %}{{ e.error }}
+        {% elif e.version == e.previous_version %}Still {{ e.version }}
+        {% else %}{{ e.previous_version }} → {{ e.version }}{% endif %}
 ```
 
 For one integration only, add a condition on `trigger.event.data.domain`. The event carries
