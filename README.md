@@ -19,6 +19,34 @@ A restart is timed from Home Assistant's `homeassistant_stop` event to `homeassi
 A hot reload is timed from the `reload_code` call until one of Sextant's sensors had a state
 again. Both come from the recorder database.
 
+### Two weeks on one install
+
+The same install, day by day, before and after hot reload arrived on 26 November:
+
+| Date | HA restarts | Hot reloads | Downtime (min) | Uptime |
+| --- | ---: | ---: | ---: | ---: |
+| 17 Nov | 12 | 0 | 23 | 98.4% |
+| 18 Nov | 12 | 0 | 23 | 98.4% |
+| 19 Nov | 12 | 0 | 27 | 98.1% |
+| 20 Nov | 8 | 0 | 17 | 98.8% |
+| 21 Nov | 13 | 0 | 24 | 98.3% |
+| 22 Nov | 7 | 0 | 12 | 99.2% |
+| 23 Nov | 5 | 0 | 10 | 99.3% |
+| 24 Nov | 9 | 0 | 17 | 98.8% |
+| 25 Nov | 13 | 0 | 24 | 98.4% |
+| 26 Nov | 21 | 11 | 42 | 97.1% |
+| 27 Nov | 1 | 51 | 2 | 99.9% |
+| 28 Nov | 3 | 23 | 6 | 99.6% |
+| 29 Nov | 0 | 32 | 0 | 100% |
+| 30 Nov | 0 | 17 | 0 | 100% |
+| **Total** | **116** | **134** | **226** | **98.9%** |
+
+Downtime counts restarts only, each timed from `homeassistant_stop` until Sextant's sensors
+had a state again, so it includes the integrations that were still setting up after
+`homeassistant_started`. Uptime is out of 1,440 minutes a day. Hot reloads count every
+`reload_code` call, for Sextant and the other integrations that carry `hot_reload.py`.
+Days are in US Eastern time.
+
 ## The problem
 
 You update an integration (or edit its code while you develop it). Home Assistant says
