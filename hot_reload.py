@@ -35,6 +35,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
@@ -187,16 +188,30 @@ def async_register(hass: HomeAssistant) -> None:
         entries = hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
         )
-        for entry in entries:
-            if not await hass.config_entries.async_unload(entry.entry_id):
-                raise HomeAssistantError(f"{DOMAIN} did not unload; restart Home Assistant")
+        unloaded: list[ConfigEntry] = []
+        try:
+            for entry in entries:
+                if not await hass.config_entries.async_unload(entry.entry_id):
+                    # Its platforms are torn down one by one and some may be gone already;
+                    # only a restart makes that entry whole again.
+                    raise HomeAssistantError(
+                        f"{DOMAIN}: {entry.title} did not unload and may be partly torn down"
+                    )
+                unloaded.append(entry)
+        except Exception as err:
+            # The old code is still in place: bring back what this call already unloaded.
+            down = await _async_set_up(unloaded)
+            note = f"; {down} did not set up again either" if down else ""
+            raise HomeAssistantError(f"{err}{note}; restart Home Assistant") from err
         _stop_listening(hass)  # in case async_unload_entry does not call unload_entry_done
         previous = _forget_code(hass)
+        # Importing config_flow registers the new flow class; a rollback puts this one back.
+        old_flow = config_entries.HANDLERS.get(DOMAIN)
         try:
             await hass.async_add_import_executor_job(_import_code)
             await _async_setup_component(hass)
         except Exception as err:
-            await _async_roll_back(entries, previous)
+            await _async_roll_back(entries, previous, old_flow)
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code did not load ({err}), so the previous code is running "
                 f"again. Fix it and call {DOMAIN}.{SERVICE} again"
@@ -205,7 +220,7 @@ def async_register(hass: HomeAssistant) -> None:
             await hass.config_entries.async_setup(entry.entry_id)
         # A setup error is the new code's fault; a retry (the device is offline) is not.
         if broken := [e.title for e in entries if e.state is ConfigEntryState.SETUP_ERROR]:
-            await _async_roll_back(entries, previous)
+            await _async_roll_back(entries, previous, old_flow)
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code did not set up {broken}, so the previous code is running "
                 "again; see the log"
@@ -213,29 +228,61 @@ def async_register(hass: HomeAssistant) -> None:
         if waiting := [e.title for e in entries if e.state is not ConfigEntryState.LOADED]:
             raise HomeAssistantError(f"{DOMAIN} is not set up yet for {waiting}; see the log")
 
-    async def _async_roll_back(entries: list[ConfigEntry], previous: list) -> None:
+    async def _async_set_up(entries: list[ConfigEntry]) -> list[str]:
+        """Set each entry up, whatever happens to the others. Returns the titles that are down.
+
+        Retrying (the device is offline) finishes by itself, so it does not count as down.
+        """
+        ok = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
+        down = []
+        for entry in entries:
+            with contextlib.suppress(Exception):  # the state below says what happened
+                await hass.config_entries.async_setup(entry.entry_id)
+            if entry.state not in ok:
+                down.append(entry.title)
+        return down
+
+    async def _async_roll_back(
+        entries: list[ConfigEntry], previous: list, old_flow: object | None
+    ) -> None:
         """Put the code that ran before back and set the entries up on it."""
         platforms = getattr(sys.modules.get(_PACKAGE), "PLATFORMS", ())
-        for entry in entries:
+        was_loaded = [e for e in entries if e.state is ConfigEntryState.LOADED]
+        unloaded: list[ConfigEntry] = []
+        stuck: list[str] = []
+        for entry in entries:  # every entry, even after one that will not unload
             if entry.state is ConfigEntryState.SETUP_ERROR:
                 # Home Assistant never unloads a failed setup, but the new code may have set
                 # some platforms up before it failed: their entities would outlive the rollback.
                 for platform in platforms:
-                    with contextlib.suppress(ValueError):  # that platform never got set up
+                    with contextlib.suppress(Exception):  # that platform never got set up
                         await hass.config_entries.async_forward_entry_unload(entry, platform)
-            if not await hass.config_entries.async_unload(entry.entry_id):
-                # The new code is still partly running; swapping modules under it is unsafe.
-                raise HomeAssistantError(
-                    f"{DOMAIN}'s new code failed and did not unload; restart Home Assistant"
-                )
+            try:
+                ok = await hass.config_entries.async_unload(entry.entry_id)
+            except Exception:  # e.g. OperationNotAllowed for FAILED_UNLOAD
+                ok = False
+            if ok:
+                unloaded.append(entry)
+            else:
+                stuck.append(entry.title)
+        if stuck:
+            # The new code is still partly running, so swapping modules under it is unsafe.
+            # Keep it, and bring back the entries that had been running on it.
+            down = await _async_set_up([e for e in unloaded if e in was_loaded])
+            note = f"; {down} did not set up again" if down else ""
+            raise HomeAssistantError(
+                f"{DOMAIN}'s new code failed and {stuck} did not unload, so the previous code "
+                f"was not put back and the new code is still running{note}; restart Home Assistant"
+            )
         _stop_listening(hass)
         _restore_code(hass, previous)
+        if old_flow is None:
+            config_entries.HANDLERS.pop(DOMAIN, None)
+        else:
+            config_entries.HANDLERS[DOMAIN] = old_flow
         await _async_setup_component(hass)
-        for entry in entries:
-            await hass.config_entries.async_setup(entry.entry_id)
         # Retrying (the device is offline) finishes by itself; anything else needs a restart.
-        ok = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
-        if failed := [e.title for e in entries if e.state not in ok]:
+        if failed := await _async_set_up(entries):
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code failed, and the previous code did not set up {failed} "
                 "again either; restart Home Assistant"
