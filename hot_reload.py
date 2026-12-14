@@ -227,14 +227,20 @@ def async_register(hass: HomeAssistant) -> None:
         try:
             await hass.async_add_import_executor_job(_import_code)
             await _async_setup_component(hass)
+            for entry in entries:
+                # Looked up again: the entry may have been removed or set up meanwhile.
+                current = hass.config_entries.async_get_entry(entry.entry_id)
+                if current is not None and current.state is ConfigEntryState.NOT_LOADED:
+                    await hass.config_entries.async_setup(entry.entry_id)
         except Exception as err:
             await _async_roll_back(entries, previous, old_flow)
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code did not load ({err}), so the previous code is running "
                 f"again. Fix it and call {DOMAIN}.{SERVICE} again"
             ) from err
-        for entry in entries:
-            await hass.config_entries.async_setup(entry.entry_id)
+        entries = [
+            e for e in entries if hass.config_entries.async_get_entry(e.entry_id)
+        ]  # not removed
         # A setup error is the new code's fault; a retry (the device is offline) is not.
         if broken := [e.title for e in entries if e.state is ConfigEntryState.SETUP_ERROR]:
             await _async_roll_back(entries, previous, old_flow)

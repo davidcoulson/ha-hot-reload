@@ -183,6 +183,10 @@ happens between the unload and the setup.
 An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
 the entry will finish setting up by itself when the device comes back.
 
+Setting the entries up on the new code is covered by the rollback too. Each entry is looked up
+again by its id first, so an entry removed (or already set up) while the reload ran is skipped,
+and if setting one up raises, the old code is put back and every remaining entry is set up on it.
+
 [Breaking it on purpose in production](docs/production-failure-test.md) shows a syntax error, an
 import error and a late setup failure, each staged in a live integration, and what happened.
 
