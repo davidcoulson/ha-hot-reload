@@ -242,7 +242,8 @@ from unittest.mock import patch  # noqa: E402
 
 from homeassistant import config_entries  # noqa: E402
 from homeassistant.config_entries import OperationNotAllowed  # noqa: E402
-from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
+
+from tests.conftest import MockConfigEntry  # noqa: E402
 
 
 async def second_entry(hass, entry) -> MockConfigEntry:
@@ -360,3 +361,61 @@ async def test_a_refused_unload_in_the_rollback_keeps_the_other_entries_running(
     assert entry.state is ConfigEntryState.LOADED  # brought back, on the new code
     assert new_code.__file__  # the new package stays in place: nothing was swapped
     assert hass.services.has_service(DOMAIN, "reload_code")
+
+
+async def test_failed_platform_cleanup_blocks_the_module_swap(hass, entry, code) -> None:
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
+    )
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def forward_unload(entry, platform):
+        # Only the rollback's cleanup of the failed entry fails, not the first unload
+        new = sys.modules["custom_components.hot_reload_example"] is not old
+        return False if new else await real(entry, platform)
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", forward_unload),
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is not old
+
+
+async def test_a_retrying_entry_is_set_up_again_when_the_rollback_keeps_the_new_code(
+    hass, entry, code
+) -> None:
+    broken = await second_entry(hass, entry)
+    retrying = MockConfigEntry(domain=DOMAIN, title="Retrying", entry_id="retrying_entry_id")
+    retrying.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(retrying.entry_id)
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n"
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    if entry.title == 'Retrying':\n"
+            "        from homeassistant.exceptions import ConfigEntryNotReady\n"
+            "        raise ConfigEntryNotReady\n",
+        ),
+    )
+    with (
+        refuse_unload(
+            hass,
+            broken.entry_id,
+            False,
+            when=lambda: sys.modules["custom_components.hot_reload_example"] is not old,
+        ),
+        pytest.raises(HomeAssistantError, match="new code is still running") as raised,
+    ):
+        await reload(hass)
+
+    assert "did not set up again" not in str(raised.value)
+    assert retrying.state is ConfigEntryState.SETUP_RETRY  # unloading reset it; set up again
+    assert entry.state is ConfigEntryState.LOADED

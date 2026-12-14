@@ -247,16 +247,27 @@ def async_register(hass: HomeAssistant) -> None:
     ) -> None:
         """Put the code that ran before back and set the entries up on it."""
         platforms = getattr(sys.modules.get(_PACKAGE), "PLATFORMS", ())
-        was_loaded = [e for e in entries if e.state is ConfigEntryState.LOADED]
+        # A retrying entry is cancelled and reset by its unload, so it needs setting up again too.
+        running = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
+        was_running = [e for e in entries if e.state in running]
         unloaded: list[ConfigEntry] = []
         stuck: list[str] = []
+        stuck_platforms: list[str] = []
         for entry in entries:  # every entry, even after one that will not unload
             if entry.state is ConfigEntryState.SETUP_ERROR:
                 # Home Assistant never unloads a failed setup, but the new code may have set
                 # some platforms up before it failed: their entities would outlive the rollback.
                 for platform in platforms:
-                    with contextlib.suppress(Exception):  # that platform never got set up
-                        await hass.config_entries.async_forward_entry_unload(entry, platform)
+                    try:
+                        cleaned = await hass.config_entries.async_forward_entry_unload(
+                            entry, platform
+                        )
+                    except ValueError:  # that platform never got set up
+                        continue
+                    except Exception:
+                        cleaned = False
+                    if not cleaned:
+                        stuck_platforms.append(entry.title)
             try:
                 ok = await hass.config_entries.async_unload(entry.entry_id)
             except Exception:  # e.g. OperationNotAllowed for FAILED_UNLOAD
@@ -265,10 +276,11 @@ def async_register(hass: HomeAssistant) -> None:
                 unloaded.append(entry)
             else:
                 stuck.append(entry.title)
+        stuck += [t for t in stuck_platforms if t not in stuck]  # entities may outlive a swap
         if stuck:
             # The new code is still partly running, so swapping modules under it is unsafe.
             # Keep it, and bring back the entries that had been running on it.
-            down = await _async_set_up([e for e in unloaded if e in was_loaded])
+            down = await _async_set_up([e for e in unloaded if e in was_running])
             note = f"; {down} did not set up again" if down else ""
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code failed and {stuck} did not unload, so the previous code "
