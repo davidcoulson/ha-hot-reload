@@ -70,7 +70,7 @@ def _code_signature() -> str | None:
         manifest = json.loads((_ROOT / "manifest.json").read_text())
         # New requirements are installed only when an integration first loads: that needs a restart.
         digest.update(json.dumps(manifest.get("requirements", [])).encode())
-    except OSError:
+    except (OSError, ValueError, AttributeError):  # unreadable or malformed manifest: can't tell
         return None
     return digest.hexdigest()
 
@@ -181,6 +181,11 @@ def async_register(hass: HomeAssistant) -> None:
         hass.data[_RELOADING] = True
         try:
             await _async_reload_code()
+            # Only once every entry runs the new code, and with its handlers: a rollback or a
+            # later entry's failure must leave the repair standing.
+            new = sys.modules[__name__]
+            new._clear_restart_repairs(hass)
+            await new._async_clear_if_same_code(hass)
         finally:
             hass.data.pop(_RELOADING, None)
 
@@ -350,17 +355,21 @@ def async_register(hass: HomeAssistant) -> None:
     async_register_admin_service(hass, DOMAIN, SERVICE, _reload_code)
 
 
-def _clear_restart_repairs(hass: HomeAssistant, *, any_version: bool = False) -> None:
+def _clear_restart_repairs(
+    hass: HomeAssistant, *, any_version: bool = False, among: set | None = None
+) -> None:
     """Drop the Marketplace's "Restart required" repairs for this integration.
 
     Without ``any_version``, only the repair for the version that is running: a repair for an
-    update downloaded after this code was imported still waits for a reload.
+    update downloaded after this code was imported still waits for a reload. With ``among``,
+    only the repairs with those keys: the ones that existed when a check began.
     """
     for (domain, issue_id), issue in list(ir.async_get(hass).issues.items()):
         if (
             domain == "marketplace"
             and issue_id.startswith("restart_required_")
             and issue.issue_domain == DOMAIN
+            and (among is None or (domain, issue_id) in among)
             and (any_version or issue_id.rsplit("/", 1)[-1].removeprefix("v") == _CODE_VERSION)
         ):
             ir.async_delete_issue(hass, domain, issue_id)
@@ -368,9 +377,12 @@ def _clear_restart_repairs(hass: HomeAssistant, *, any_version: bool = False) ->
 
 async def _async_clear_if_same_code(hass: HomeAssistant) -> None:
     """If the Python on disk is the code running, the update changed nothing to restart for."""
+    if hass.data.get(_RELOADING):
+        return  # reload_code clears once every entry is up on the new code
+    seen = set(ir.async_get(hass).issues)  # a repair raised during the check is judged by its own
     if _RUNNING_CODE is None or await hass.async_add_executor_job(_code_signature) != _RUNNING_CODE:
         return
-    _clear_restart_repairs(hass, any_version=True)
+    _clear_restart_repairs(hass, any_version=True, among=seen)
     if on_same_code := hass.data.get(_DATA, {}).get("on_same_code"):
         await on_same_code(hass)
 
@@ -398,7 +410,8 @@ async def async_setup_entry_done(
 
         # Listen before the sweep below, so a repair raised in between is not missed.
         data["unsub"] = hass.bus.async_listen(ir.EVENT_REPAIRS_ISSUE_REGISTRY_UPDATED, _on_issue)
-    _clear_restart_repairs(hass)
+    if not hass.data.get(_RELOADING):  # a reload clears after the last entry is up
+        _clear_restart_repairs(hass)
     await _async_clear_if_same_code(hass)
 
 

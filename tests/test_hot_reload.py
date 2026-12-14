@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -673,3 +674,61 @@ async def test_a_setup_that_raises_after_the_swap_puts_the_previous_code_back(
     assert entry.state is ConfigEntryState.LOADED
     assert other.state is ConfigEntryState.LOADED
     assert hass.states.get(SENSOR).state == FIRST
+
+
+def manifest_text(**changes) -> str:
+    manifest = json.loads((hot_reload()._ROOT / "manifest.json").read_text())
+    return json.dumps(manifest | changes)
+
+
+async def test_a_rollback_leaves_the_restart_repair(hass, entry, code) -> None:
+    await second_entry(hass, entry)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n    if entry.title == 'Second':\n        1 / 0\n",
+        ),
+    )
+    code("manifest.json", manifest_text(version="2.0.0"))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+
+    assert waiting in repairs(hass)  # the first entry's setup did not clear it
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+async def test_an_unreadable_manifest_clears_nothing(hass, entry, code, text) -> None:
+    code("manifest.json", text)
+    assert hot_reload()._code_signature() is None
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    assert waiting in repairs(hass)
+
+
+async def test_a_repair_raised_during_the_check_is_not_cleared(hass, entry) -> None:
+    late: list[str] = []
+    real = hass.async_add_executor_job
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        late.append(restart_repair(hass, "9.9.9"))  # raised while the check ran
+        return result
+
+    first = restart_repair(hass, "1.0.1")
+    with patch.object(hass, "async_add_executor_job", job):
+        await hot_reload()._async_clear_if_same_code(hass)
+
+    assert repairs(hass) == set(late)
+    assert first not in repairs(hass)
+
+
+async def test_changed_requirements_leave_the_restart_repair(hass, entry, code) -> None:
+    code("manifest.json", manifest_text(requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    assert waiting in repairs(hass)

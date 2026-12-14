@@ -243,6 +243,11 @@ flowchart TD
 the manifest's `requirements`. It is taken when the code is imported, and again when a repair
 appears. The same fingerprint means the update had nothing to restart for.
 
+The repair is cleared only after a whole `reload_code` has succeeded; a rollback, or a later entry
+that fails, leaves it standing. A manifest that cannot be read or parsed gives no fingerprint, and
+nothing is cleared. Only repairs that already existed when a fingerprint check began are cleared
+by it; one raised meanwhile is judged by its own check.
+
 ### Frontend-only updates
 
 If your integration ships a dashboard card, an update that only changes the card has no Python
