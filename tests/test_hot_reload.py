@@ -627,3 +627,45 @@ async def test_an_entry_added_during_the_reload_is_rolled_back_too(hass, entry, 
         await reload(hass)
     assert sys.modules["custom_components.hot_reload_example"] is old
     assert added.state is ConfigEntryState.LOADED
+
+
+async def test_a_setup_that_raises_after_the_swap_rolls_back(hass, entry) -> None:
+    other = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        if (
+            entry_id == other.entry_id
+            and sys.modules["custom_components.hot_reload_example"] is not old
+        ):
+            raise RuntimeError("boom")
+        return await real_setup(entry_id)
+
+    with (
+        patch.object(hass.config_entries, "async_setup", setup),
+        pytest.raises(HomeAssistantError, match="previous code is running again"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is old
+    assert entry.state is ConfigEntryState.LOADED and other.state is ConfigEntryState.LOADED
+
+
+async def test_an_entry_removed_during_the_reload_is_skipped(hass, entry) -> None:
+    other = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        ok = await real_setup(entry_id)
+        if (
+            entry_id == entry.entry_id
+            and sys.modules["custom_components.hot_reload_example"] is not old
+        ):
+            await hass.config_entries.async_remove(other.entry_id)
+        return ok
+
+    with patch.object(hass.config_entries, "async_setup", setup):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is not old
+    assert entry.state is ConfigEntryState.LOADED
