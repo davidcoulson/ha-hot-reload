@@ -481,3 +481,42 @@ async def test_an_entry_whose_platform_cleanup_failed_is_not_set_up_again(
 
     # once for the new code's failed setup, not again by the fallback
     assert [c.args[0] for c in setup.call_args_list].count(broken.entry_id) == 1
+
+
+async def test_entries_with_the_same_title_are_told_apart(hass, entry, code) -> None:
+    """Only the entry whose platform cleanup failed is held back; its namesake is set up again."""
+    entry_title = entry.title
+    twin = MockConfigEntry(domain=DOMAIN, title=entry_title, entry_id="twin_entry_id")
+    twin.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(twin.entry_id)
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    # The new code fails for the first entry only, after its platform is up
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            f"    if entry.entry_id == {entry.entry_id!r}:\n        1 / 0\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def forward_unload(e, platform):
+        new = sys.modules["custom_components.hot_reload_example"] is not old
+        return False if new and e is entry else await real(e, platform)
+
+    with (
+        refuse_unload(
+            hass,
+            "unused",
+            False,
+        ),
+        patch.object(hass.config_entries, "async_forward_entry_unload", forward_unload),
+        pytest.raises(HomeAssistantError, match="new code is still running") as raised,
+    ):
+        await reload(hass)
+
+    assert "did not set up again" not in str(raised.value)
+    assert twin.state is ConfigEntryState.LOADED  # set up again, though it shares a title
+    assert entry.state is not ConfigEntryState.LOADED

@@ -40,6 +40,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.loader import BASE_PRELOAD_PLATFORMS
 
@@ -251,29 +252,30 @@ def async_register(hass: HomeAssistant) -> None:
         entries: list[ConfigEntry], previous: list, old_flow: object | None
     ) -> None:
         """Put the code that ran before back and set the entries up on it."""
-        platforms = getattr(sys.modules.get(_PACKAGE), "PLATFORMS", ())
-        # A retrying entry is cancelled and reset by its unload, so it needs setting up again too.
+        # A retrying entry is cancelled and reset by its unload, so it needs setting up again.
         running = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
-        was_running = [e for e in entries if e.state in running]
+        was_running = {e.entry_id for e in entries if e.state in running}
         unloaded: list[ConfigEntry] = []
-        stuck: list[str] = []
-        stuck_platforms: list[str] = []
+        stuck: dict[str, str] = {}  # entry_id -> title: still running the new code
+        cleanup_failed: set[str] = set()  # entry_ids whose platforms may outlive a swap
         for entry in entries:  # every entry, even after one that will not unload
             if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
                 # Home Assistant never unloads a failed setup, but the new code may have set
-                # some platforms up before it failed (a retry is reset the same way): their entities
-                # would outlive the rollback.
-                for platform in platforms:
+                # some platforms up before it failed (a retry is reset the same way): their
+                # entities would outlive the rollback.
+                for platform in [
+                    p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is entry
+                ]:
                     try:
                         cleaned = await hass.config_entries.async_forward_entry_unload(
-                            entry, platform
+                            entry, platform.domain
                         )
-                    except ValueError:  # that platform never got set up
-                        continue
                     except Exception:
                         cleaned = False
-                    if not cleaned:
-                        stuck_platforms.append(entry.title)
+                    # Older Home Assistant reports a platform that never loaded (it still
+                    # lists it) as a failed unload: only one with entities left is a failure.
+                    if not cleaned and platform.entities:
+                        cleanup_failed.add(entry.entry_id)
             try:
                 ok = await hass.config_entries.async_unload(entry.entry_id)
             except Exception:  # e.g. OperationNotAllowed for FAILED_UNLOAD
@@ -281,21 +283,24 @@ def async_register(hass: HomeAssistant) -> None:
             if ok:
                 unloaded.append(entry)
             else:
-                stuck.append(entry.title)
-        stuck += [t for t in stuck_platforms if t not in stuck]  # entities may outlive a swap
+                stuck[entry.entry_id] = entry.title
+        for entry in entries:  # entities may outlive a swap
+            if entry.entry_id in cleanup_failed:
+                stuck[entry.entry_id] = entry.title
         if stuck:
             hass.data[_BLOCKED] = True  # a second call would swap modules under it
             # The new code is still partly running, so swapping modules under it is unsafe.
             # Keep it, and bring back the entries that had been running on it.
             down = await _async_set_up(
-                [e for e in unloaded if e in was_running and e.title not in stuck_platforms]
+                [e for e in unloaded if e.entry_id in was_running and e.entry_id not in stuck]
             )
             note = f"; {down} did not set up again" if down else ""
             # The entry setups above ran the candidate's async_register: put a guard in its place.
             async_register_admin_service(hass, DOMAIN, SERVICE, _refuse_after_stuck_rollback)
             raise HomeAssistantError(
-                f"{DOMAIN}'s new code failed and {stuck} did not unload, so the previous code "
-                f"was not put back and the new code is still running{note}; restart Home Assistant"
+                f"{DOMAIN}'s new code failed and {list(stuck.values())} did not unload, so the "
+                f"previous code was not put back and the new code is still running{note}; "
+                "restart Home Assistant"
             )
         _stop_listening(hass)
         _restore_code(hass, previous)
