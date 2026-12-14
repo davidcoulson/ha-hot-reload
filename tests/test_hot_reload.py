@@ -448,3 +448,36 @@ async def test_a_retrying_entry_that_forwarded_a_platform_is_cleaned_up(hass, en
 
     assert retrying.state is ConfigEntryState.LOADED
     assert len(hass.states.async_entity_ids("sensor")) == 3  # none left over from the new code
+
+
+async def test_an_entry_whose_platform_cleanup_failed_is_not_set_up_again(
+    hass, entry, code
+) -> None:
+    broken = await second_entry(hass, entry)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    old = sys.modules["custom_components.hot_reload_example"]
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def forward_unload(e, platform):
+        new = sys.modules["custom_components.hot_reload_example"] is not old
+        return False if new and e is broken else await real(e, platform)
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", forward_unload),
+        patch.object(
+            hass.config_entries, "async_setup", wraps=hass.config_entries.async_setup
+        ) as setup,
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+
+    # once for the new code's failed setup, not again by the fallback
+    assert [c.args[0] for c in setup.call_args_list].count(broken.entry_id) == 1

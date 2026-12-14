@@ -287,7 +287,9 @@ def async_register(hass: HomeAssistant) -> None:
             hass.data[_BLOCKED] = True  # a second call would swap modules under it
             # The new code is still partly running, so swapping modules under it is unsafe.
             # Keep it, and bring back the entries that had been running on it.
-            down = await _async_set_up([e for e in unloaded if e in was_running])
+            down = await _async_set_up(
+                [e for e in unloaded if e in was_running and e.title not in stuck_platforms]
+            )
             note = f"; {down} did not set up again" if down else ""
             # The entry setups above ran the candidate's async_register: put a guard in its place.
             async_register_admin_service(hass, DOMAIN, SERVICE, _refuse_after_stuck_rollback)
