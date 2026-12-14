@@ -294,7 +294,11 @@ def async_register(hass: HomeAssistant) -> None:
                     # lists it) as a failed unload: that is a failure only when something of
                     # it lives on (entities, or a pending retry). Entities left after an
                     # apparent success count too: a removal error is swallowed.
-                    live = platform.entities or getattr(platform, "_async_cancel_retry_setup", None)
+                    live = (
+                        platform.entities
+                        or getattr(platform, "_async_cancel_retry_setup", None)
+                        or getattr(platform, "_setup_complete", False)
+                    )
                     if platform.entities or (not cleaned and live):
                         cleanup_failed.add(entry.entry_id)
             try:

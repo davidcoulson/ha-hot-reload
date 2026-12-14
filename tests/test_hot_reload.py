@@ -669,3 +669,31 @@ async def test_an_entry_removed_during_the_reload_is_skipped(hass, entry) -> Non
         await reload(hass)
     assert sys.modules["custom_components.hot_reload_example"] is not old
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_a_completed_platform_with_no_entities_that_fails_to_unload_blocks_the_swap(
+    hass, entry, code
+) -> None:
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
+    )
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def failing(e, platform):
+        if sys.modules["custom_components.hot_reload_example"] is old:
+            return await real(e, platform)
+        for p in async_get_platforms(hass, DOMAIN):
+            p.entities.clear()  # a completed platform with no entities
+        return False
+
+    from homeassistant.helpers.entity_platform import async_get_platforms
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", failing),
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is not old
