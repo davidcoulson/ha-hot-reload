@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -627,3 +628,188 @@ async def test_an_entry_added_during_the_reload_is_rolled_back_too(hass, entry, 
         await reload(hass)
     assert sys.modules["custom_components.hot_reload_example"] is old
     assert added.state is ConfigEntryState.LOADED
+
+
+async def test_an_entry_removed_during_the_reload_is_skipped(hass, entry, code) -> None:
+    other = await second_entry(hass, entry)
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        if entry_id == entry.entry_id:  # first to be set up: the other goes away meanwhile
+            await hass.config_entries.async_remove(other.entry_id)
+        return await real_setup(entry_id)
+
+    code("const.py", CONST.format("Hello from the second, edited version"))
+    with patch.object(hass.config_entries, "async_setup", setup):
+        await reload(hass)
+
+    assert hass.config_entries.async_get_entry(other.entry_id) is None
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR).state == "Hello from the second, edited version"
+
+
+async def test_a_setup_that_raises_after_the_swap_puts_the_previous_code_back(
+    hass, entry, code
+) -> None:
+    other = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        if (
+            entry_id == entry.entry_id
+            and sys.modules["custom_components.hot_reload_example"] is not old
+        ):
+            raise OperationNotAllowed("state changed")
+        return await real_setup(entry_id)
+
+    code("const.py", CONST.format("Hello from the second, edited version"))
+    with (
+        patch.object(hass.config_entries, "async_setup", setup),
+        pytest.raises(HomeAssistantError, match="previous code is running again"),
+    ):
+        await reload(hass)
+
+    assert sys.modules["custom_components.hot_reload_example"] is old
+    assert entry.state is ConfigEntryState.LOADED
+    assert other.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR).state == FIRST
+
+
+def manifest_text(**changes) -> str:
+    manifest = json.loads((hot_reload()._ROOT / "manifest.json").read_text())
+    return json.dumps(manifest | changes)
+
+
+async def test_a_rollback_leaves_the_restart_repair(hass, entry, code) -> None:
+    await second_entry(hass, entry)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n    if entry.title == 'Second':\n        1 / 0\n",
+        ),
+    )
+    code("manifest.json", manifest_text(version="2.0.0"))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+
+    assert waiting in repairs(hass)  # the first entry's setup did not clear it
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+async def test_an_unreadable_manifest_clears_nothing(hass, entry, code, text) -> None:
+    code("manifest.json", text)
+    assert hot_reload()._code_signature() is None
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    assert waiting in repairs(hass)
+
+
+async def test_a_repair_raised_during_the_check_is_not_cleared(hass, entry) -> None:
+    late: list[str] = []
+    real = hass.async_add_executor_job
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        late.append(restart_repair(hass, "9.9.9"))  # raised while the check ran
+        return result
+
+    first = restart_repair(hass, "1.0.1")
+    with patch.object(hass, "async_add_executor_job", job):
+        await hot_reload()._async_clear_if_same_code(hass)
+
+    assert repairs(hass) == set(late)
+    assert first not in repairs(hass)
+
+
+async def test_changed_requirements_leave_the_restart_repair(hass, entry, code) -> None:
+    code("manifest.json", manifest_text(requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    assert waiting in repairs(hass)
+
+
+async def test_a_reload_with_new_requirements_leaves_the_restart_repair(hass, entry, code) -> None:
+    code("manifest.json", manifest_text(version="2.0.0", requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+
+    await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert waiting in repairs(hass)  # the new package is installed only by a restart
+
+
+async def test_a_reload_sweeps_a_frontend_only_repair_raised_during_it(hass, entry, code) -> None:
+    called = []
+
+    async def on_same_code(hass) -> None:
+        called.append(True)
+
+    await hot_reload().async_setup_entry_done(hass, on_same_code)
+    code("const.py", CONST.format("Version two"))
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        restart_repair(hass, "1.0.1")  # raised while the new code is being set up
+        return await real_setup(entry_id)
+
+    with patch.object(hass.config_entries, "async_setup", setup):
+        await reload(hass)
+
+    assert repairs(hass) == set()
+    assert called
+
+
+async def test_a_check_started_before_a_reload_does_not_clear_during_it(hass, entry) -> None:
+    hass.data[hot_reload()._RELOADING] = True  # keeps the listener from clearing it on creation
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    hass.data.pop(hot_reload()._RELOADING)
+    real = hass.async_add_executor_job
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        hass.data[hot_reload()._RELOADING] = True  # a reload begins while the check runs
+        return result
+
+    with patch.object(hass, "async_add_executor_job", job):
+        await hot_reload()._async_clear_if_same_code(hass)
+
+    assert waiting in repairs(hass)
+
+
+async def test_a_later_entry_setup_after_new_requirements_keeps_the_repair(
+    hass, entry, code
+) -> None:
+    code("manifest.json", manifest_text(version="2.0.0", requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+    await reload(hass)
+
+    await hot_reload().async_setup_entry_done(hass)  # say, a retrying entry that finally loads
+
+    assert waiting in repairs(hass)
+
+
+async def test_a_repair_raised_during_the_final_check_is_checked_again(hass, entry, code) -> None:
+    code("const.py", CONST.format("Version two"))
+    real = hass.async_add_executor_job
+    late: list[str] = []
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        if getattr(func, "__name__", "") == "read" and not late:
+            late.append(restart_repair(hass, "1.0.1"))  # during the reload's own check
+        return result
+
+    with patch.object(hass, "async_add_executor_job", job):
+        await reload(hass)
+        await hass.async_block_till_done()
+
+    assert repairs(hass) == set()

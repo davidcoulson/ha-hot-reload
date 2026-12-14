@@ -183,6 +183,10 @@ happens between the unload and the setup.
 An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
 the entry will finish setting up by itself when the device comes back.
 
+Setting the entries up on the new code is covered by the rollback too. Each entry is looked up
+again by its id first, so an entry removed (or already set up) while the reload ran is skipped,
+and if setting one up raises, the old code is put back and every remaining entry is set up on it.
+
 [Breaking it on purpose in production](docs/production-failure-test.md) shows a syntax error, an
 import error and a late setup failure, each staged in a live integration, and what happened.
 
@@ -238,6 +242,18 @@ flowchart TD
 "Did any Python change?" is a fingerprint: a sha256 of every `.py` file in the integration plus
 the manifest's `requirements`. It is taken when the code is imported, and again when a repair
 appears. The same fingerprint means the update had nothing to restart for.
+
+The repair is cleared only after a whole `reload_code` has succeeded; a rollback, or a later entry
+that fails, leaves it standing. A manifest that cannot be read or parsed gives no fingerprint, and
+nothing is cleared. Only repairs that already existed when a fingerprint check began are cleared
+by it; one raised meanwhile is judged by its own check.
+Requirements are compared with the ones this process started with, not the reloaded code's, so a
+reload that changes them never clears the repair: only a restart installs them. A repair raised
+while the entries are being set up on the new code is swept at the end of the reload.
+Any entry setup afterwards (a retry, a new entry) keeps the same rule. A repair raised during the
+reload is checked again once it finishes. Limit: the first hot reload that brings in this version
+of the helper from an older one has no earlier requirements to compare with, so it takes the new
+code's; restart Home Assistant after an update that changed requirements.
 
 ### Frontend-only updates
 
