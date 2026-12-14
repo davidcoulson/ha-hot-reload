@@ -590,3 +590,6 @@ async def test_entities_left_by_the_first_unload_stop_the_reload(hass, entry) ->
         await reload(hass)
     assert sys.modules["custom_components.hot_reload_example"] is old
     assert entry.state is ConfigEntryState.LOADED
+    with pytest.raises(HomeAssistantError, match="restart Home Assistant"):
+        await reload(hass)  # latched: a retry leaves the modules in place too
+    assert sys.modules["custom_components.hot_reload_example"] is old
