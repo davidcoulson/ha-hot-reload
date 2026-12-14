@@ -259,9 +259,10 @@ def async_register(hass: HomeAssistant) -> None:
         stuck: list[str] = []
         stuck_platforms: list[str] = []
         for entry in entries:  # every entry, even after one that will not unload
-            if entry.state is ConfigEntryState.SETUP_ERROR:
+            if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
                 # Home Assistant never unloads a failed setup, but the new code may have set
-                # some platforms up before it failed: their entities would outlive the rollback.
+                # some platforms up before it failed (a retry is reset the same way): their entities
+                # would outlive the rollback.
                 for platform in platforms:
                     try:
                         cleaned = await hass.config_entries.async_forward_entry_unload(
@@ -288,6 +289,8 @@ def async_register(hass: HomeAssistant) -> None:
             # Keep it, and bring back the entries that had been running on it.
             down = await _async_set_up([e for e in unloaded if e in was_running])
             note = f"; {down} did not set up again" if down else ""
+            # The entry setups above ran the candidate's async_register: put a guard in its place.
+            async_register_admin_service(hass, DOMAIN, SERVICE, _refuse_after_stuck_rollback)
             raise HomeAssistantError(
                 f"{DOMAIN}'s new code failed and {stuck} did not unload, so the previous code "
                 f"was not put back and the new code is still running{note}; restart Home Assistant"
@@ -305,6 +308,11 @@ def async_register(hass: HomeAssistant) -> None:
                 f"{DOMAIN}'s new code failed, and the previous code did not set up {failed} "
                 "again either; restart Home Assistant"
             )
+
+    async def _refuse_after_stuck_rollback(call: ServiceCall) -> None:
+        raise HomeAssistantError(
+            f"{DOMAIN}'s last rollback left the new code running; restart Home Assistant"
+        )
 
     async_register_admin_service(hass, DOMAIN, SERVICE, _reload_code)
 

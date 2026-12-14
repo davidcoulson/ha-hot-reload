@@ -424,3 +424,27 @@ async def test_a_retrying_entry_is_set_up_again_when_the_rollback_keeps_the_new_
     assert "did not set up again" not in str(raised.value)
     assert retrying.state is ConfigEntryState.SETUP_RETRY  # unloading reset it; set up again
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_a_retrying_entry_that_forwarded_a_platform_is_cleaned_up(hass, entry, code) -> None:
+    await second_entry(hass, entry)
+    retrying = MockConfigEntry(domain=DOMAIN, title="Retrying", entry_id="retrying_entry_id")
+    retrying.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(retrying.entry_id)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    if entry.title == 'Retrying':\n"
+            "        from homeassistant.exceptions import ConfigEntryNotReady\n"
+            "        raise ConfigEntryNotReady\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+
+    assert retrying.state is ConfigEntryState.LOADED
+    assert len(hass.states.async_entity_ids("sensor")) == 3  # none left over from the new code
