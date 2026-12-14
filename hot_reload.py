@@ -262,6 +262,10 @@ def async_register(hass: HomeAssistant) -> None:
         entries: list[ConfigEntry], previous: list, old_flow: object | None
     ) -> None:
         """Put the code that ran before back and set the entries up on it."""
+        # Listed again: an entry removed meanwhile is gone, one added meanwhile runs the new code.
+        entries = hass.config_entries.async_entries(
+            DOMAIN, include_ignore=False, include_disabled=False
+        )
         # A retrying entry is cancelled and reset by its unload, so it needs setting up again.
         running = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
         was_running = {e.entry_id for e in entries if e.state in running}

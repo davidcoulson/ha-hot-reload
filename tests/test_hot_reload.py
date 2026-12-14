@@ -593,3 +593,35 @@ async def test_entities_left_by_the_first_unload_stop_the_reload(hass, entry) ->
     with pytest.raises(HomeAssistantError, match="restart Home Assistant"):
         await reload(hass)  # latched: a retry leaves the modules in place too
     assert sys.modules["custom_components.hot_reload_example"] is old
+
+
+async def test_an_entry_added_during_the_reload_is_rolled_back_too(hass, entry, code) -> None:
+    other = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n    if entry.title == 'Second':\n        1 / 0\n",
+        ),
+    )
+    added = MockConfigEntry(domain=DOMAIN, title="Added", entry_id="added_entry_id")
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        if (
+            entry_id == other.entry_id
+            and sys.modules["custom_components.hot_reload_example"] is not old
+        ):
+            added.add_to_hass(hass)  # the user adds a server, set up on the new code
+            await real_setup(added.entry_id)
+        return await real_setup(entry_id)
+
+    with (
+        patch.object(hass.config_entries, "async_setup", setup),
+        pytest.raises(HomeAssistantError, match="previous code is running again"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is old
+    assert added.state is ConfigEntryState.LOADED
