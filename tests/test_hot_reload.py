@@ -569,3 +569,20 @@ async def test_a_loaded_entry_whose_entities_survive_its_unload_blocks_the_swap(
     ):
         await reload(hass)
     assert other.entry_id  # the sibling failed, the loaded entry's entities survived
+
+
+async def test_entities_left_by_the_first_unload_stop_the_reload(hass, entry) -> None:
+    second = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    real = hass.config_entries.async_unload_platforms
+
+    async def keep_entities(e, platforms):
+        return True if e is second else await real(e, platforms)
+
+    with (
+        patch.object(hass.config_entries, "async_unload_platforms", keep_entities),
+        pytest.raises(HomeAssistantError, match="left entities behind"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is old
+    assert entry.state is ConfigEntryState.LOADED
