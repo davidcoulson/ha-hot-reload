@@ -782,3 +782,34 @@ async def test_a_check_started_before_a_reload_does_not_clear_during_it(hass, en
         await hot_reload()._async_clear_if_same_code(hass)
 
     assert waiting in repairs(hass)
+
+
+async def test_a_later_entry_setup_after_new_requirements_keeps_the_repair(
+    hass, entry, code
+) -> None:
+    code("manifest.json", manifest_text(version="2.0.0", requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+    await reload(hass)
+
+    await hot_reload().async_setup_entry_done(hass)  # say, a retrying entry that finally loads
+
+    assert waiting in repairs(hass)
+
+
+async def test_a_repair_raised_during_the_final_check_is_checked_again(hass, entry, code) -> None:
+    code("const.py", CONST.format("Version two"))
+    real = hass.async_add_executor_job
+    late: list[str] = []
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        if getattr(func, "__name__", "") == "read" and not late:
+            late.append(restart_repair(hass, "1.0.1"))  # during the reload's own check
+        return result
+
+    with patch.object(hass, "async_add_executor_job", job):
+        await reload(hass)
+        await hass.async_block_till_done()
+
+    assert repairs(hass) == set()

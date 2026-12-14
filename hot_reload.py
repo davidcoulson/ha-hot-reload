@@ -193,16 +193,13 @@ def async_register(hass: HomeAssistant) -> None:
             # Only once every entry runs the new code, and with its handlers: a rollback or a
             # later entry's failure must leave the repair standing.
             new = sys.modules[__name__]
-            # New requirements are not installed by a reload: their repair waits for a restart.
-            baseline = hass.data.get(_DATA, {}).get("requirements")
-            if (
-                baseline is not None
-                and await hass.async_add_executor_job(_requirements) == baseline
-            ):
-                new._clear_restart_repairs(hass)
+            new._clear_restart_repairs(hass)
             await new._async_clear_if_same_code(hass, reloaded=True)
         finally:
             hass.data.pop(_RELOADING, None)
+        # A repair raised while reloading was left to this check, whatever code is running now.
+        if hass.data.get(_DATA, {}).pop("recheck", False):
+            await sys.modules[__name__]._async_clear_if_same_code(hass)
 
     async def _async_reload_code() -> None:
         # Checked before anything is unloaded, so a typo costs nothing.
@@ -379,6 +376,9 @@ def _clear_restart_repairs(
     update downloaded after this code was imported still waits for a reload. With ``among``,
     only the repairs with those keys: the ones that existed when a check began.
     """
+    # New requirements are installed only by a restart, so a repair for them stays.
+    if hass.data.get(_DATA, {}).get("requirements") != _REQUIREMENTS:
+        return
     for (domain, issue_id), issue in list(ir.async_get(hass).issues.items()):
         if (
             domain == "marketplace"
@@ -393,7 +393,8 @@ def _clear_restart_repairs(
 async def _async_clear_if_same_code(hass: HomeAssistant, *, reloaded: bool = False) -> None:
     """If the Python on disk is the code running, the update changed nothing to restart for."""
     if hass.data.get(_RELOADING) and not reloaded:
-        return  # reload_code clears once every entry is up on the new code
+        hass.data.setdefault(_DATA, {})["recheck"] = True  # reload_code checks once it is done
+        return
     seen = set(ir.async_get(hass).issues)  # a repair raised during the check is judged by its own
 
     def read() -> tuple[str | None, list | None]:
@@ -402,6 +403,7 @@ async def _async_clear_if_same_code(hass: HomeAssistant, *, reloaded: bool = Fal
     signature, requirements = await hass.async_add_executor_job(read)
     # A reload may have started meanwhile: it clears, or rolls back and keeps the repair.
     if hass.data.get(_RELOADING) and not reloaded:
+        hass.data.setdefault(_DATA, {})["recheck"] = True
         return
     # The requirements installed are the first ones this process saw, not the reloaded code's.
     if (

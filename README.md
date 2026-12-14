@@ -250,6 +250,10 @@ by it; one raised meanwhile is judged by its own check.
 Requirements are compared with the ones this process started with, not the reloaded code's, so a
 reload that changes them never clears the repair: only a restart installs them. A repair raised
 while the entries are being set up on the new code is swept at the end of the reload.
+Any entry setup afterwards (a retry, a new entry) keeps the same rule. A repair raised during the
+reload is checked again once it finishes. Limit: the first hot reload that brings in this version
+of the helper from an older one has no earlier requirements to compare with, so it takes the new
+code's; restart Home Assistant after an update that changed requirements.
 
 ### Frontend-only updates
 
