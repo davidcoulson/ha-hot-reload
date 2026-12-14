@@ -382,7 +382,12 @@ async def test_failed_platform_cleanup_blocks_the_module_swap(hass, entry, code)
         pytest.raises(HomeAssistantError, match="new code is still running"),
     ):
         await reload(hass)
-    assert sys.modules["custom_components.hot_reload_example"] is not old
+    stuck_code = sys.modules["custom_components.hot_reload_example"]
+    assert stuck_code is not old
+
+    with pytest.raises(HomeAssistantError, match="restart Home Assistant"):
+        await reload(hass)  # refused before anything is torn down
+    assert sys.modules["custom_components.hot_reload_example"] is stuck_code
 
 
 async def test_a_retrying_entry_is_set_up_again_when_the_rollback_keeps_the_new_code(

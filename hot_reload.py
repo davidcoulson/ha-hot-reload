@@ -56,6 +56,7 @@ DOMAIN: str = _MANIFEST["domain"]
 _CODE_VERSION: str = _MANIFEST["version"]
 _DATA = f"{DOMAIN}_hot_reload"  # our own hass.data key, so the integration's stays untouched
 _RELOADING = f"{DOMAIN}_hot_reload_running"
+_BLOCKED = f"{DOMAIN}_hot_reload_blocked"  # a rollback left new code running: restart
 
 
 def _code_signature() -> str | None:
@@ -172,6 +173,10 @@ def async_register(hass: HomeAssistant) -> None:
         # snapshot each other's half-imported code.
         if hass.data.get(_RELOADING):
             raise HomeAssistantError(f"{DOMAIN} is already reloading its code")
+        if hass.data.get(_BLOCKED):
+            raise HomeAssistantError(
+                f"{DOMAIN}'s last rollback left the new code running; restart Home Assistant"
+            )
         hass.data[_RELOADING] = True
         try:
             await _async_reload_code()
@@ -278,6 +283,7 @@ def async_register(hass: HomeAssistant) -> None:
                 stuck.append(entry.title)
         stuck += [t for t in stuck_platforms if t not in stuck]  # entities may outlive a swap
         if stuck:
+            hass.data[_BLOCKED] = True  # a second call would swap modules under it
             # The new code is still partly running, so swapping modules under it is unsafe.
             # Keep it, and bring back the entries that had been running on it.
             down = await _async_set_up([e for e in unloaded if e in was_running])
