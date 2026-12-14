@@ -171,6 +171,15 @@ The rollback works in memory: the old modules are put back, but the files on dis
 new ones. If the old code imports a module later that it had not imported before, it gets the
 new file. Restart Home Assistant if the rollback itself fails; the error says so.
 
+If one entry will not unload, the entries already unloaded are set up again on the code that was
+running, and the error names the entry that is stuck. Home Assistant tears an entry's platforms down
+one by one, so that entry may be left partly torn down: only a restart fixes it. If an entry will not
+unload during a rollback, the new code is kept (swapping modules under it is unsafe) and the entries
+that had been running are set up again on it. The config flow handler is put back with the code.
+The restart guard after a stuck rollback only holds while the integration's service handler is this
+version of the helper: new code that bundles an older helper registers its own handler. A cancelled call (the service call is aborted midway) is not handled: restart Home Assistant if that
+happens between the unload and the setup.
+
 An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
 the entry will finish setting up by itself when the device comes back.
 

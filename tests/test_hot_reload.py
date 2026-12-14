@@ -234,3 +234,250 @@ async def test_a_syntax_error_fires_an_event(hass, entry, code) -> None:
         and event["previous_version"] == "1.0.0"
     )
     assert "const.py line 1" in event["error"]
+
+
+# --- rollback gaps: several entries, handler snapshot, entries that will not unload ---
+
+from unittest.mock import patch  # noqa: E402
+
+from homeassistant import config_entries  # noqa: E402
+from homeassistant.config_entries import OperationNotAllowed  # noqa: E402
+
+from tests.conftest import MockConfigEntry  # noqa: E402
+
+
+async def second_entry(hass, entry) -> MockConfigEntry:
+    """A second entry of the domain, set up (the first setup already did it for both)."""
+    second = MockConfigEntry(domain=DOMAIN, title="Second", entry_id="second_entry_id")
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    return second
+
+
+def refuse_unload(hass, entry_id: str, failure, when=lambda: True):
+    """Make async_unload fail for one entry: return False, or raise `failure`."""
+    real = hass.config_entries.async_unload
+
+    async def unload(eid, *args, **kwargs):
+        if eid == entry_id and when():
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return await real(eid, *args, **kwargs)
+
+    return patch.object(hass.config_entries, "async_unload", unload)
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [(False, "Second did not unload"), (OperationNotAllowed("nope"), "nope")],
+)
+async def test_a_refused_unload_sets_the_earlier_entries_up_again(
+    hass, entry, failure, message
+) -> None:
+    second = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    with (
+        refuse_unload(hass, second.entry_id, failure),
+        pytest.raises(HomeAssistantError, match=message),
+    ):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert sys.modules["custom_components.hot_reload_example"] is old
+
+
+async def test_a_refused_unload_names_entries_that_stay_down(hass, entry) -> None:
+    second = await second_entry(hass, entry)
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(eid):
+        if eid == entry.entry_id:
+            raise RuntimeError("boom")
+        return await real_setup(eid)
+
+    with (
+        refuse_unload(hass, second.entry_id, False),
+        patch.object(hass.config_entries, "async_setup", setup),
+        pytest.raises(HomeAssistantError, match=r"\['Hot reload example'\] did not set up"),
+    ):
+        await reload(hass)
+
+
+async def test_a_rollback_puts_the_config_flow_handler_back(hass, entry, code) -> None:
+    old_flow = config_entries.HANDLERS[DOMAIN]
+    code("const.py", 'DOMAIN = "hot_reload_example"\nMESSAGE = no_such_name\n')
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+    assert config_entries.HANDLERS[DOMAIN] is old_flow
+
+
+async def test_a_rollback_removes_a_handler_that_was_not_registered(hass, entry, code) -> None:
+    code("const.py", 'DOMAIN = "hot_reload_example"\nMESSAGE = no_such_name\n')
+    real_get = config_entries.HANDLERS.get
+    # The snapshot sees none; the import then registers the new class, and the rollback removes it.
+    with (
+        patch.object(
+            config_entries.HANDLERS,
+            "get",
+            lambda k, d=None: None if k == DOMAIN else real_get(k, d),
+        ),
+        pytest.raises(HomeAssistantError),
+    ):
+        await reload(hass)
+    assert DOMAIN not in config_entries.HANDLERS
+
+
+async def test_a_refused_unload_in_the_rollback_keeps_the_other_entries_running(
+    hass, entry, code
+) -> None:
+    second = await second_entry(hass, entry)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    # The new code sets the first entry up, then fails on the second
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n    if entry.title == 'Second':\n        1 / 0\n",
+        ),
+    )
+    old = sys.modules["custom_components.hot_reload_example"]
+    with (
+        refuse_unload(
+            hass,
+            second.entry_id,
+            False,
+            when=lambda: sys.modules["custom_components.hot_reload_example"] is not old,
+        ),
+        pytest.raises(HomeAssistantError, match=r"\['Second'\] did not unload") as raised,
+    ):
+        await reload(hass)
+    new_code = sys.modules["custom_components.hot_reload_example"]
+    assert new_code is not old
+
+    assert "new code is still running" in str(raised.value)
+    assert "did not set up again" not in str(raised.value)
+    assert entry.state is ConfigEntryState.LOADED  # brought back, on the new code
+    assert new_code.__file__  # the new package stays in place: nothing was swapped
+    assert hass.services.has_service(DOMAIN, "reload_code")
+
+
+async def test_failed_platform_cleanup_blocks_the_module_swap(hass, entry, code) -> None:
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
+    )
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def forward_unload(entry, platform):
+        # Only the rollback's cleanup of the failed entry fails, not the first unload
+        new = sys.modules["custom_components.hot_reload_example"] is not old
+        return False if new else await real(entry, platform)
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", forward_unload),
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+    stuck_code = sys.modules["custom_components.hot_reload_example"]
+    assert stuck_code is not old
+
+    with pytest.raises(HomeAssistantError, match="restart Home Assistant"):
+        await reload(hass)  # refused before anything is torn down
+    assert sys.modules["custom_components.hot_reload_example"] is stuck_code
+
+
+async def test_a_retrying_entry_is_set_up_again_when_the_rollback_keeps_the_new_code(
+    hass, entry, code
+) -> None:
+    broken = await second_entry(hass, entry)
+    retrying = MockConfigEntry(domain=DOMAIN, title="Retrying", entry_id="retrying_entry_id")
+    retrying.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(retrying.entry_id)
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    hot_reload.async_register(hass)\n",
+            "    hot_reload.async_register(hass)\n"
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    if entry.title == 'Retrying':\n"
+            "        from homeassistant.exceptions import ConfigEntryNotReady\n"
+            "        raise ConfigEntryNotReady\n",
+        ),
+    )
+    with (
+        refuse_unload(
+            hass,
+            broken.entry_id,
+            False,
+            when=lambda: sys.modules["custom_components.hot_reload_example"] is not old,
+        ),
+        pytest.raises(HomeAssistantError, match="new code is still running") as raised,
+    ):
+        await reload(hass)
+
+    assert "did not set up again" not in str(raised.value)
+    assert retrying.state is ConfigEntryState.SETUP_RETRY  # unloading reset it; set up again
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_a_retrying_entry_that_forwarded_a_platform_is_cleaned_up(hass, entry, code) -> None:
+    await second_entry(hass, entry)
+    retrying = MockConfigEntry(domain=DOMAIN, title="Retrying", entry_id="retrying_entry_id")
+    retrying.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(retrying.entry_id)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    if entry.title == 'Retrying':\n"
+            "        from homeassistant.exceptions import ConfigEntryNotReady\n"
+            "        raise ConfigEntryNotReady\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    with pytest.raises(HomeAssistantError, match="previous code is running again"):
+        await reload(hass)
+
+    assert retrying.state is ConfigEntryState.LOADED
+    assert len(hass.states.async_entity_ids("sensor")) == 3  # none left over from the new code
+
+
+async def test_an_entry_whose_platform_cleanup_failed_is_not_set_up_again(
+    hass, entry, code
+) -> None:
+    broken = await second_entry(hass, entry)
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    old = sys.modules["custom_components.hot_reload_example"]
+    real = hass.config_entries.async_forward_entry_unload
+
+    async def forward_unload(e, platform):
+        new = sys.modules["custom_components.hot_reload_example"] is not old
+        return False if new and e is broken else await real(e, platform)
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", forward_unload),
+        patch.object(
+            hass.config_entries, "async_setup", wraps=hass.config_entries.async_setup
+        ) as setup,
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+
+    # once for the new code's failed setup, not again by the fallback
+    assert [c.args[0] for c in setup.call_args_list].count(broken.entry_id) == 1
