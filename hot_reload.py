@@ -60,6 +60,14 @@ _RELOADING = f"{DOMAIN}_hot_reload_running"
 _BLOCKED = f"{DOMAIN}_hot_reload_blocked"  # a rollback left new code running: restart
 
 
+def _requirements() -> list | None:
+    """The manifest's requirements on disk (blocking); None when it cannot be read."""
+    try:
+        return list(json.loads((_ROOT / "manifest.json").read_text()).get("requirements", []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def _code_signature() -> str | None:
     """sha256 of the package's .py files and the manifest's requirements (blocking)."""
     try:
@@ -78,6 +86,7 @@ def _code_signature() -> str | None:
 # The code this import is. Home Assistant imports integrations in an executor, so reading the
 # files here does not block the event loop; reload_code imports a fresh copy, hashed again.
 _RUNNING_CODE: str | None = _code_signature()
+_REQUIREMENTS: list | None = _requirements()
 
 
 def _syntax_error() -> str | None:
@@ -184,8 +193,14 @@ def async_register(hass: HomeAssistant) -> None:
             # Only once every entry runs the new code, and with its handlers: a rollback or a
             # later entry's failure must leave the repair standing.
             new = sys.modules[__name__]
-            new._clear_restart_repairs(hass)
-            await new._async_clear_if_same_code(hass)
+            # New requirements are not installed by a reload: their repair waits for a restart.
+            baseline = hass.data.get(_DATA, {}).get("requirements")
+            if (
+                baseline is not None
+                and await hass.async_add_executor_job(_requirements) == baseline
+            ):
+                new._clear_restart_repairs(hass)
+            await new._async_clear_if_same_code(hass, reloaded=True)
         finally:
             hass.data.pop(_RELOADING, None)
 
@@ -375,12 +390,25 @@ def _clear_restart_repairs(
             ir.async_delete_issue(hass, domain, issue_id)
 
 
-async def _async_clear_if_same_code(hass: HomeAssistant) -> None:
+async def _async_clear_if_same_code(hass: HomeAssistant, *, reloaded: bool = False) -> None:
     """If the Python on disk is the code running, the update changed nothing to restart for."""
-    if hass.data.get(_RELOADING):
+    if hass.data.get(_RELOADING) and not reloaded:
         return  # reload_code clears once every entry is up on the new code
     seen = set(ir.async_get(hass).issues)  # a repair raised during the check is judged by its own
-    if _RUNNING_CODE is None or await hass.async_add_executor_job(_code_signature) != _RUNNING_CODE:
+
+    def read() -> tuple[str | None, list | None]:
+        return _code_signature(), _requirements()
+
+    signature, requirements = await hass.async_add_executor_job(read)
+    # A reload may have started meanwhile: it clears, or rolls back and keeps the repair.
+    if hass.data.get(_RELOADING) and not reloaded:
+        return
+    # The requirements installed are the first ones this process saw, not the reloaded code's.
+    if (
+        _RUNNING_CODE is None
+        or signature != _RUNNING_CODE
+        or requirements != hass.data.get(_DATA, {}).get("requirements")
+    ):
         return
     _clear_restart_repairs(hass, any_version=True, among=seen)
     if on_same_code := hass.data.get(_DATA, {}).get("on_same_code"):
@@ -398,6 +426,7 @@ async def async_setup_entry_done(
     """
     data = hass.data.setdefault(_DATA, {})
     data["on_same_code"] = on_same_code
+    data.setdefault("requirements", _REQUIREMENTS)  # installed by this process: outlives a reload
     if "unsub" not in data:  # one listener for the integration, however many entries
 
         async def _on_issue(event: Event) -> None:

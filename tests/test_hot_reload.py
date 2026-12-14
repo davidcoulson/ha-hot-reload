@@ -732,3 +732,53 @@ async def test_changed_requirements_leave_the_restart_repair(hass, entry, code) 
     waiting = restart_repair(hass, "1.0.1")
     await hass.async_block_till_done()
     assert waiting in repairs(hass)
+
+
+async def test_a_reload_with_new_requirements_leaves_the_restart_repair(hass, entry, code) -> None:
+    code("manifest.json", manifest_text(version="2.0.0", requirements=["some-new-package==1.0"]))
+    waiting = restart_repair(hass, "v2.0.0")
+    await hass.async_block_till_done()
+
+    await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert waiting in repairs(hass)  # the new package is installed only by a restart
+
+
+async def test_a_reload_sweeps_a_frontend_only_repair_raised_during_it(hass, entry, code) -> None:
+    called = []
+
+    async def on_same_code(hass) -> None:
+        called.append(True)
+
+    await hot_reload().async_setup_entry_done(hass, on_same_code)
+    code("const.py", CONST.format("Version two"))
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id):
+        restart_repair(hass, "1.0.1")  # raised while the new code is being set up
+        return await real_setup(entry_id)
+
+    with patch.object(hass.config_entries, "async_setup", setup):
+        await reload(hass)
+
+    assert repairs(hass) == set()
+    assert called
+
+
+async def test_a_check_started_before_a_reload_does_not_clear_during_it(hass, entry) -> None:
+    hass.data[hot_reload()._RELOADING] = True  # keeps the listener from clearing it on creation
+    waiting = restart_repair(hass, "1.0.1")
+    await hass.async_block_till_done()
+    hass.data.pop(hot_reload()._RELOADING)
+    real = hass.async_add_executor_job
+
+    async def job(func, *args):
+        result = await real(func, *args)
+        hass.data[hot_reload()._RELOADING] = True  # a reload begins while the check runs
+        return result
+
+    with patch.object(hass, "async_add_executor_job", job):
+        await hot_reload()._async_clear_if_same_code(hass)
+
+    assert waiting in repairs(hass)

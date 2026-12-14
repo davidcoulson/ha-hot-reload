@@ -247,6 +247,9 @@ The repair is cleared only after a whole `reload_code` has succeeded; a rollback
 that fails, leaves it standing. A manifest that cannot be read or parsed gives no fingerprint, and
 nothing is cleared. Only repairs that already existed when a fingerprint check began are cleared
 by it; one raised meanwhile is judged by its own check.
+Requirements are compared with the ones this process started with, not the reloaded code's, so a
+reload that changes them never clears the repair: only a restart installs them. A repair raised
+while the entries are being set up on the new code is swept at the end of the reload.
 
 ### Frontend-only updates
 
