@@ -177,7 +177,7 @@ one by one, so that entry may be left partly torn down: only a restart fixes it.
 unload during a rollback, the new code is kept (swapping modules under it is unsafe) and the entries
 that had been running are set up again on it. The config flow handler is put back with the code.
 The restart guard after a stuck rollback only holds while the integration's service handler is this
-version of the helper: new code that bundles an older helper registers its own handler. A platform setup already in flight when the rollback starts (an old Home Assistant's retry callback) is not waited for. A cancelled call (the service call is aborted midway) is not handled: restart Home Assistant if that
+version of the helper: new code that bundles an older helper registers its own handler. A platform setup already in flight when the rollback starts (an old Home Assistant's retry callback) is not waited for. An entry added by the user while the rollback is unloading, and a platform retry still pending when the first unload starts (a platform with no entities yet), are not caught either. A cancelled call (the service call is aborted midway) is not handled: restart Home Assistant if that
 happens between the unload and the setup.
 
 An entry that is *retrying* (its device is offline) is not rolled back. The new code is fine;
