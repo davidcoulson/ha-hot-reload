@@ -286,6 +286,8 @@ async def test_a_refused_unload_sets_the_earlier_entries_up_again(
 
     assert entry.state is ConfigEntryState.LOADED
     assert sys.modules["custom_components.hot_reload_example"] is old
+    with pytest.raises(HomeAssistantError, match="last rollback left"):
+        await reload(hass)  # latched: the stuck entry may be partly torn down
 
 
 async def test_a_refused_unload_names_entries_that_stay_down(hass, entry) -> None:

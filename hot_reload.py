@@ -215,6 +215,7 @@ def async_register(hass: HomeAssistant) -> None:
                     )
                 unloaded.append(entry)
         except Exception as err:
+            hass.data[_BLOCKED] = True  # an entry may be partly torn down: only a restart helps
             # The old code is still in place: bring back what this call already unloaded.
             down = await _async_set_up(unloaded)
             note = f"; {down} did not set up again either" if down else ""
