@@ -259,13 +259,12 @@ def async_register(hass: HomeAssistant) -> None:
         stuck: dict[str, str] = {}  # entry_id -> title: still running the new code
         cleanup_failed: set[str] = set()  # entry_ids whose platforms may outlive a swap
         for entry in entries:  # every entry, even after one that will not unload
+            platforms = [p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is entry]
             if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
                 # Home Assistant never unloads a failed setup, but the new code may have set
                 # some platforms up before it failed (a retry is reset the same way): their
                 # entities would outlive the rollback.
-                for platform in [
-                    p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is entry
-                ]:
+                for platform in platforms:
                     try:
                         cleaned = await hass.config_entries.async_forward_entry_unload(
                             entry, platform.domain
@@ -285,6 +284,9 @@ def async_register(hass: HomeAssistant) -> None:
                 ok = False
             if ok:
                 unloaded.append(entry)
+                # Home Assistant swallows an entity's removal error and still reports success.
+                if any(p.entities for p in platforms):
+                    cleanup_failed.add(entry.entry_id)
             else:
                 stuck[entry.entry_id] = entry.title
         for entry in entries:  # entities may outlive a swap

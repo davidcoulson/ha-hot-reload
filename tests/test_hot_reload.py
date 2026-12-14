@@ -539,3 +539,33 @@ async def test_entities_left_after_an_apparent_unload_block_the_swap(hass, entry
     ):
         await reload(hass)
     assert sys.modules["custom_components.hot_reload_example"] is not old
+
+
+async def test_a_loaded_entry_whose_entities_survive_its_unload_blocks_the_swap(
+    hass, entry, code
+) -> None:
+    other = await second_entry(hass, entry)
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace(
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+            "    if entry.title == 'Second':\n        1 / 0\n"
+            "    await hot_reload.async_setup_entry_done(hass)\n",
+        ),
+    )
+    real = hass.config_entries.async_unload_platforms
+
+    async def keep_entities(e, platforms):
+        # Reports success without removing the first entry's entities
+        if e is entry and sys.modules["custom_components.hot_reload_example"] is not old:
+            return True
+        return await real(e, platforms)
+
+    with (
+        patch.object(hass.config_entries, "async_unload_platforms", keep_entities),
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+    assert other.entry_id  # the sibling failed, the loaded entry's entities survived
