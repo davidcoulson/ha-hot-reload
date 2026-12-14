@@ -530,8 +530,12 @@ async def test_entities_left_after_an_apparent_unload_block_the_swap(hass, entry
         init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
     )
 
+    real = hass.config_entries.async_forward_entry_unload
+
     async def pretend(e, platform):
-        return True  # reports success, removes nothing
+        if sys.modules["custom_components.hot_reload_example"] is old:
+            return await real(e, platform)  # the first unload is real
+        return True  # the rollback's cleanup reports success, removes nothing
 
     with (
         patch.object(hass.config_entries, "async_forward_entry_unload", pretend),
