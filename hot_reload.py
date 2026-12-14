@@ -194,9 +194,12 @@ def async_register(hass: HomeAssistant) -> None:
             # later entry's failure must leave the repair standing.
             new = sys.modules[__name__]
             new._clear_restart_repairs(hass)
-            await new._async_clear_if_same_code(hass, reloaded=True)
+            # Called as the first release's helper is too (a downgrade), so no new argument.
+            hass.data.setdefault(_DATA, {})["sweeping"] = True
+            await new._async_clear_if_same_code(hass)
         finally:
             hass.data.pop(_RELOADING, None)
+            hass.data.get(_DATA, {}).pop("sweeping", None)
         # A repair raised while reloading was left to this check, whatever code is running now.
         if hass.data.get(_DATA, {}).pop("recheck", False):
             await sys.modules[__name__]._async_clear_if_same_code(hass)
@@ -390,8 +393,9 @@ def _clear_restart_repairs(
             ir.async_delete_issue(hass, domain, issue_id)
 
 
-async def _async_clear_if_same_code(hass: HomeAssistant, *, reloaded: bool = False) -> None:
+async def _async_clear_if_same_code(hass: HomeAssistant) -> None:
     """If the Python on disk is the code running, the update changed nothing to restart for."""
+    reloaded = hass.data.get(_DATA, {}).get("sweeping", False)  # reload_code's own, final check
     if hass.data.get(_RELOADING) and not reloaded:
         hass.data.setdefault(_DATA, {})["recheck"] = True  # reload_code checks once it is done
         return
@@ -402,6 +406,7 @@ async def _async_clear_if_same_code(hass: HomeAssistant, *, reloaded: bool = Fal
 
     signature, requirements = await hass.async_add_executor_job(read)
     # A reload may have started meanwhile: it clears, or rolls back and keeps the repair.
+    reloaded = hass.data.get(_DATA, {}).get("sweeping", False)  # reload_code's own, final check
     if hass.data.get(_RELOADING) and not reloaded:
         hass.data.setdefault(_DATA, {})["recheck"] = True
         return
