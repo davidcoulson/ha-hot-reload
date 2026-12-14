@@ -520,3 +520,22 @@ async def test_entries_with_the_same_title_are_told_apart(hass, entry, code) -> 
     assert "did not set up again" not in str(raised.value)
     assert twin.state is ConfigEntryState.LOADED  # set up again, though it shares a title
     assert entry.state is not ConfigEntryState.LOADED
+
+
+async def test_entities_left_after_an_apparent_unload_block_the_swap(hass, entry, code) -> None:
+    old = sys.modules["custom_components.hot_reload_example"]
+    init = (hot_reload()._ROOT / "__init__.py").read_text()
+    code(
+        "__init__.py",
+        init.replace("    await hot_reload.async_setup_entry_done(hass)\n", "    1 / 0\n"),
+    )
+
+    async def pretend(e, platform):
+        return True  # reports success, removes nothing
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", pretend),
+        pytest.raises(HomeAssistantError, match="new code is still running"),
+    ):
+        await reload(hass)
+    assert sys.modules["custom_components.hot_reload_example"] is not old

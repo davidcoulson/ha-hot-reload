@@ -273,8 +273,11 @@ def async_register(hass: HomeAssistant) -> None:
                     except Exception:
                         cleaned = False
                     # Older Home Assistant reports a platform that never loaded (it still
-                    # lists it) as a failed unload: only one with entities left is a failure.
-                    if not cleaned and platform.entities:
+                    # lists it) as a failed unload: that is a failure only when something of
+                    # it lives on (entities, or a pending retry). Entities left after an
+                    # apparent success count too: a removal error is swallowed.
+                    live = platform.entities or getattr(platform, "_async_cancel_retry_setup", None)
+                    if platform.entities or (not cleaned and live):
                         cleanup_failed.add(entry.entry_id)
             try:
                 ok = await hass.config_entries.async_unload(entry.entry_id)
