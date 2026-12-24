@@ -270,7 +270,7 @@ await hot_reload.async_setup_entry_done(hass, on_same_code=_new_card)
 
 ## What it can't reload
 
-The first reload after you update `hot_reload.py` itself still runs the old helper, so run `reload_code` twice for a change that adds platform files or translations.
+The first reload after you update `hot_reload.py` itself still runs the old helper. When an update adds platform files, entities or translations and the running helper lacks this fix, restart Home Assistant once instead of calling `reload_code` twice: the old helper can register the new entities under wrong entity IDs, and those stay.
 
 Hot reload covers most changes. Restart Home Assistant instead when:
 

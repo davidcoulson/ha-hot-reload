@@ -216,13 +216,13 @@ def async_register(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
             )
-        # Home Assistant's record of the integration lists its files as they were when it started,
-        # and it keeps entity names it has read: without this, new ones need a restart. The record
-        # is replaced in one step, as others look it up during the reload.
         async_clear_custom_components_cache(hass)
-        if integration := (await async_get_custom_components(hass)).get(DOMAIN):
-            hass.data[DATA_INTEGRATIONS][DOMAIN] = integration
-        async_invalidate_translations(hass, {DOMAIN})
+        integration = (await async_get_custom_components(hass)).get(DOMAIN)
+        if integration is None:
+            raise HomeAssistantError(
+                f"{DOMAIN} was not reloaded: Home Assistant does not accept the files on disk; "
+                "see the log. The running code is unchanged"
+            )
         # Disabled and ignored entries are never set up, so they are not ours to reload.
         entries = hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
@@ -255,6 +255,13 @@ def async_register(hass: HomeAssistant) -> None:
             raise HomeAssistantError(f"{err}{note}; restart Home Assistant") from err
         _stop_listening(hass)  # in case async_unload_entry does not call unload_entry_done
         previous = _forget_code(hass)
+        # Home Assistant's record of the integration lists its files as they were when it started,
+        # and it keeps entity names it has read: without this, new ones need a restart. The record
+        # is replaced in one step, as others look it up during the reload; a rollback restores it.
+        records = hass.data[DATA_INTEGRATIONS]
+        previous.append((records, DOMAIN, records[DOMAIN]))
+        records[DOMAIN] = integration
+        async_invalidate_translations(hass, {DOMAIN})
         # Importing config_flow registers the new flow class; a rollback puts this one back.
         old_flow = config_entries.HANDLERS.get(DOMAIN)
         try:

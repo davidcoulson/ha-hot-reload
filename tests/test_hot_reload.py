@@ -858,3 +858,33 @@ async def test_reload_refreshes_the_integration_record_and_translations(
         assert (await async_get_translations(hass, "en", "entity", {DOMAIN}))[name] == "Modem"
     finally:
         shutil.rmtree(translations)
+
+
+async def test_a_rollback_keeps_the_running_integration_record(hass, entry, monkeypatch) -> None:
+    from homeassistant.loader import async_get_loaded_integration
+
+    running = async_get_loaded_integration(hass, DOMAIN)
+
+    def fail() -> None:
+        raise ImportError("broken update")
+
+    monkeypatch.setattr(hot_reload(), "_import_code", fail)
+    with pytest.raises(HomeAssistantError, match="previous code is running"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert async_get_loaded_integration(hass, DOMAIN) is running
+
+
+async def test_a_manifest_home_assistant_rejects_unloads_nothing(hass, entry, monkeypatch) -> None:
+    sensor = hass.states.get(SENSOR)
+
+    async def nothing(_hass) -> dict:
+        return {}
+
+    monkeypatch.setattr(hot_reload(), "async_get_custom_components", nothing)
+    with pytest.raises(HomeAssistantError, match="running code is unchanged"):
+        await reload(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(SENSOR) is sensor
