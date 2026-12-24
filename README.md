@@ -270,6 +270,8 @@ await hot_reload.async_setup_entry_done(hass, on_same_code=_new_card)
 
 ## What it can't reload
 
+The first reload after you update `hot_reload.py` itself still runs the old helper, so run `reload_code` twice for a change that adds platform files or translations.
+
 Hot reload covers most changes. Restart Home Assistant instead when:
 
 | Change | Why |
@@ -277,7 +279,7 @@ Hot reload covers most changes. Restart Home Assistant instead when:
 | New or changed `requirements` | Packages are installed only when an integration first loads. Hot reload sees them in the fingerprint and leaves the repair for a restart. |
 | HTTP views or static paths you register | Home Assistant can't unregister them, so the old handlers stay. Static files are still served fresh from disk. |
 | YAML configuration in `configuration.yaml` | `async_setup` runs again with an empty config. Integrations set up from the UI are not affected. |
-| `translations/` and `services.yaml` text | Home Assistant caches them on first use. |
+| `services.yaml` text | Home Assistant caches it on first use. New `translations/` text and new platform files do load: the reload refreshes Home Assistant's record of the integration. |
 | Tasks or threads your code started and didn't stop on unload | They keep running the old code. Clean them up in `async_unload_entry`. |
 | Objects that outlive the unload | An object the old code created keeps its old class, so `isinstance` checks against the new class fail. That covers anything kept in `hass.data` across the unload, or held by another integration. Keep per-entry state in `entry.runtime_data`, which goes with the entry. |
 | Code outside your integration's folder | Only `custom_components/<your_domain>/` is reloaded. |

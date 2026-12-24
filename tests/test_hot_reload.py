@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+from pathlib import Path
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -813,3 +815,46 @@ async def test_a_repair_raised_during_the_final_check_is_checked_again(hass, ent
         await hass.async_block_till_done()
 
     assert repairs(hass) == set()
+
+
+async def test_reload_refreshes_the_integration_record_and_translations(
+    hass, entry, monkeypatch
+) -> None:
+    """New platform files and entity names need no restart: HA's cached copies are dropped."""
+    from homeassistant.helpers.translation import (
+        async_get_translations,
+        async_invalidate_translations,
+    )
+    from homeassistant.loader import async_get_integration, async_get_loaded_integration
+
+    name = f"component.{DOMAIN}.entity.sensor.modem.name"
+    translations = Path(sys.modules["custom_components.hot_reload_example"].__file__).parent / (
+        "translations"
+    )
+    translations.mkdir()
+    (translations / "en.json").write_text(
+        json.dumps({"entity": {"sensor": {"modem": {"name": "Modem"}}}})
+    )
+    try:
+        # The folder appeared after this Home Assistant started: its record does not list it.
+        integration = await async_get_integration(hass, DOMAIN)
+        assert "translations" not in integration._top_level_files  # noqa: SLF001
+        async_invalidate_translations(hass, {DOMAIN})
+        assert name not in await async_get_translations(hass, "en", "entity", {DOMAIN})
+
+        # Others look the integration up during the reload: it must never be missing.
+        import_code = hot_reload()._import_code  # noqa: SLF001
+
+        def look_up_and_import() -> None:
+            async_get_loaded_integration(hass, DOMAIN)
+            import_code()
+
+        monkeypatch.setattr(hot_reload(), "_import_code", look_up_and_import)
+        await reload(hass)
+
+        fresh = await async_get_integration(hass, DOMAIN)
+        assert fresh is not integration
+        assert "translations" in fresh._top_level_files  # noqa: SLF001
+        assert (await async_get_translations(hass, "en", "entity", {DOMAIN}))[name] == "Modem"
+    finally:
+        shutil.rmtree(translations)

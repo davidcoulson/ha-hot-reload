@@ -42,7 +42,13 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.service import async_register_admin_service
-from homeassistant.loader import BASE_PRELOAD_PLATFORMS
+from homeassistant.helpers.translation import async_invalidate_translations
+from homeassistant.loader import (
+    BASE_PRELOAD_PLATFORMS,
+    DATA_INTEGRATIONS,
+    async_clear_custom_components_cache,
+    async_get_custom_components,
+)
 
 SERVICE = "reload_code"
 # Fired after every reload_code, by every integration that carries this file, so one automation
@@ -210,6 +216,13 @@ def async_register(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
             )
+        # Home Assistant's record of the integration lists its files as they were when it started,
+        # and it keeps entity names it has read: without this, new ones need a restart. The record
+        # is replaced in one step, as others look it up during the reload.
+        async_clear_custom_components_cache(hass)
+        if integration := (await async_get_custom_components(hass)).get(DOMAIN):
+            hass.data[DATA_INTEGRATIONS][DOMAIN] = integration
+        async_invalidate_translations(hass, {DOMAIN})
         # Disabled and ignored entries are never set up, so they are not ours to reload.
         entries = hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
