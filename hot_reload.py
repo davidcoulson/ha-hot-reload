@@ -42,13 +42,28 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.service import async_register_admin_service
-from homeassistant.helpers.translation import async_invalidate_translations
 from homeassistant.loader import (
     BASE_PRELOAD_PLATFORMS,
+    DATA_CUSTOM_COMPONENTS,
     DATA_INTEGRATIONS,
-    async_clear_custom_components_cache,
     async_get_custom_components,
 )
+
+try:
+    from homeassistant.helpers.translation import async_invalidate_translations
+except ImportError:  # Home Assistant before 2026.11
+    from homeassistant.helpers.translation import _async_get_translations_cache
+
+    def async_invalidate_translations(hass: HomeAssistant, integrations: set[str]) -> None:
+        """Forget the names read from translations, so the next use reads the files again."""
+        data = _async_get_translations_cache(hass).cache_data
+        for loaded in data.loaded.values():
+            loaded.difference_update(integrations)
+        for categories in data.cache.values():
+            for components in categories.values():
+                for domain in integrations:
+                    components.pop(domain, None)
+
 
 SERVICE = "reload_code"
 # Fired after every reload_code, by every integration that carries this file, so one automation
@@ -216,7 +231,7 @@ def async_register(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
             )
-        async_clear_custom_components_cache(hass)
+        hass.data.pop(DATA_CUSTOM_COMPONENTS, None)  # so the next line scans the folder again
         integration = (await async_get_custom_components(hass)).get(DOMAIN)
         if integration is None:
             raise HomeAssistantError(

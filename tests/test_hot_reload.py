@@ -821,10 +821,7 @@ async def test_reload_refreshes_the_integration_record_and_translations(
     hass, entry, monkeypatch
 ) -> None:
     """New platform files and entity names need no restart: HA's cached copies are dropped."""
-    from homeassistant.helpers.translation import (
-        async_get_translations,
-        async_invalidate_translations,
-    )
+    from homeassistant.helpers.translation import async_get_translations
     from homeassistant.loader import async_get_integration, async_get_loaded_integration
 
     name = f"component.{DOMAIN}.entity.sensor.modem.name"
@@ -839,7 +836,7 @@ async def test_reload_refreshes_the_integration_record_and_translations(
         # The folder appeared after this Home Assistant started: its record does not list it.
         integration = await async_get_integration(hass, DOMAIN)
         assert "translations" not in integration._top_level_files  # noqa: SLF001
-        async_invalidate_translations(hass, {DOMAIN})
+        hot_reload().async_invalidate_translations(hass, {DOMAIN})
         assert name not in await async_get_translations(hass, "en", "entity", {DOMAIN})
 
         # Others look the integration up during the reload: it must never be missing.

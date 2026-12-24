@@ -1,1 +1,2 @@
 pytest-homeassistant==2026.11.3  # Home Assistant 2026.11.3, the newest release
+habluetooth==7.1.2  # what that version pins; its test plugin breaks on newer ones
