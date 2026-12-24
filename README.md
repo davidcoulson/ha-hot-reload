@@ -136,6 +136,39 @@ That's it. [`custom_components/hot_reload_example`](custom_components/hot_reload
 complete integration that does this. It is one sensor that shows the text in `const.py`: edit
 the text, run the action, and the sensor changes.
 
+### Keep it up to date
+
+This workflow checks for a newer `hot_reload.py` every week and opens a pull request when there is
+one. Save it as `.github/workflows/sync-hot-reload.yml` on your default branch:
+
+```yaml
+name: Sync hot_reload.py
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: davidcoulson/ha-hot-reload/.github/workflows/sync.yml@main
+    with:
+      path: custom_components/your_domain/hot_reload.py
+```
+
+- Turn on **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**.
+- Close and reopen the pull request to start its checks. GitHub does not start them for a pull
+  request that a workflow opened.
+- It replaces the whole file, so keep your own changes out of `hot_reload.py`.
+- GitHub turns scheduled workflows off in a public repository after 60 days without activity. Run it
+  by hand, or turn it on again, from the **Actions** tab.
+- To update a branch other than the default one, add `base: <branch>` under `with:`.
+
 ## Use it
 
 After an update downloads, or after you edit the code:
@@ -270,7 +303,7 @@ await hot_reload.async_setup_entry_done(hass, on_same_code=_new_card)
 
 ## What it can't reload
 
-The first reload after you update `hot_reload.py` itself still runs the old helper. When an update adds platform files, entities or translations and the running helper lacks this fix, restart Home Assistant once instead of calling `reload_code` twice: the old helper can register the new entities under wrong entity IDs, and those stay.
+The first reload after you update `hot_reload.py` itself still runs the old helper. When an update adds platform files, entities or translations and the running helper is a copy from before December 24, 2026, restart Home Assistant once instead of calling `reload_code` twice: the old helper can register the new entities under wrong entity IDs, and those stay.
 
 Hot reload covers most changes. Restart Home Assistant instead when:
 

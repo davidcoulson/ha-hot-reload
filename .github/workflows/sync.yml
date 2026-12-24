@@ -1,0 +1,65 @@
+# Called by the integrations that carry a copy of hot_reload.py: see "Keep it up to date" in README.md.
+name: Sync hot_reload.py
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: Where the calling repository keeps its copy
+        type: string
+        required: true
+      base:
+        description: The branch to update, if it is not the default branch
+        type: string
+        default: ""
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+      - name: Open a pull request if the copy is out of date
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Named outright, as gh would otherwise pick the parent repository in a fork.
+          GH_REPO: ${{ github.repository }}
+          HELPER: ${{ inputs.path }}
+          BASE: ${{ inputs.base || github.event.repository.default_branch }}
+        run: |
+          branch=sync-hot-reload
+          test -f "$HELPER"
+          gh api -H "Accept: application/vnd.github.raw" \
+            repos/davidcoulson/ha-hot-reload/contents/hot_reload.py > "$RUNNER_TEMP/hot_reload.py"
+          cp "$RUNNER_TEMP/hot_reload.py" "$HELPER"
+          if git diff --quiet; then
+            echo "Up to date"
+            exit 0
+          fi
+
+          # Leave a branch that already has this version alone, also if its pull request was closed.
+          if git fetch -q origin "$branch" 2>/dev/null && git diff --quiet FETCH_HEAD -- "$HELPER"; then
+            sha=$(git rev-parse FETCH_HEAD)
+            if gh pr list --head "$branch" --state all --json headRefOid -q '.[].headRefOid' | grep -qx "$sha"; then
+              echo "Already proposed"
+              exit 0
+            fi
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Update hot_reload.py from ha-hot-reload"
+          git push -q --force origin "HEAD:refs/heads/$branch"
+          if [ -z "$(gh pr list --head "$branch" --json number -q '.[].number')" ]; then
+            gh pr create --base "$BASE" --head "$branch" \
+              --title "Update hot_reload.py from ha-hot-reload" \
+              --body "The shared [hot_reload.py](https://github.com/davidcoulson/ha-hot-reload/commits/main/hot_reload.py) changed.
+
+          **Close and reopen this pull request to start its checks.** GitHub does not start them for a pull request that a workflow opened.
+
+          The old copy still runs the first reload after this update. If the same release adds platforms, entities or translations, tell users to restart Home Assistant once."
+          fi
