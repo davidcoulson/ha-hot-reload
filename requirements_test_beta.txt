@@ -1,2 +1,1 @@
-pytest-homeassistant==2026.12.0b2  # Home Assistant 2026.12.0b2, the current beta
-habluetooth==7.1.2  # what that version pins; its test plugin breaks on newer ones
+pytest-homeassistant[bluetooth]==2026.12.0b2  # Home Assistant 2026.12.0b2, the current beta
