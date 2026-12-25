@@ -124,6 +124,17 @@ async def async_unload_entry(hass, entry):
     return ok
 ```
 
+A custom integration may return the `bool`, as above. If yours is a copy of a Home Assistant core
+integration (an override), its `async_unload_entry` must return `None`, so on Home Assistant 2026.12 and
+later write it like this instead:
+
+```python
+async def async_unload_entry(hass, entry) -> None:
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    ...  # your cleanup, as before
+    hot_reload.unload_entry_done(hass, entry)
+```
+
 **3.** Describe the action in `services.yaml`:
 
 ```yaml
